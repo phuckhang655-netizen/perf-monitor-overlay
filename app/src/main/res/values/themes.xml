@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.PerfMonitor" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#38BDF8</item>
+        <item name="android:statusBarColor">#0B0F17</item>
+        <item name="android:navigationBarColor">#0B0F17</item>
+    </style>
+</resources>
