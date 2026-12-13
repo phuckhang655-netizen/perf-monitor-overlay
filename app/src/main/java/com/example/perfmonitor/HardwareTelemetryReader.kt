@@ -47,30 +47,31 @@ class HardwareTelemetryReader(private val context: Context) {
         )
     }
 
-    fun scanReadableThermalZones(): String {
-        val thermalBase = File("/sys/class/thermal")
-        val zones = thermalBase.listFiles { file ->
-            file.isDirectory && file.name.startsWith("thermal_zone")
-        }?.sortedBy { it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE }
-            ?: return "Zones: không tìm thấy /sys/class/thermal"
-
+        fun scanReadableThermalZones(): String {
         val items = mutableListOf<String>()
-        for (zone in zones) {
+
+        for (i in 0..64) {
+            val zone = File("/sys/class/thermal/thermal_zone$i")
             val tempFile = File(zone, "temp")
             val typeFile = File(zone, "type")
-            if (!tempFile.canRead()) continue
+
+            if (!tempFile.exists() || !tempFile.canRead()) continue
 
             try {
                 val raw = tempFile.readText().trim().toFloatOrNull() ?: continue
                 val tempC = if (raw > 200f) raw / 1000f else raw
-                val typeName = if (typeFile.canRead()) typeFile.readText().trim() else zone.name
-                items.add("${zone.name}($typeName): ${String.format("%.1f", tempC)}°C")
+                val typeName = if (typeFile.exists() && typeFile.canRead()) {
+                    typeFile.readText().trim()
+                } else {
+                    "zone$i"
+                }
+                items.add("tz$i($typeName): ${String.format("%.1f", tempC)}°C")
             } catch (_: Exception) {
             }
         }
 
         return if (items.isEmpty()) {
-            "Zones đọc được: 0 (bị SELinux chặn)"
+            "Zones đọc được: 0 (SELinux chặn mọi thermal_zone0..64)"
         } else {
             "Zones đọc được (${items.size}): " + items.joinToString(" | ")
         }
@@ -258,59 +259,58 @@ class HardwareTelemetryReader(private val context: Context) {
             }
         }
 
-        val thermalBase = File("/sys/class/thermal")
-        val zoneDirs = thermalBase.listFiles { file ->
-            file.isDirectory && file.name.startsWith("thermal_zone")
-        }
-
-        var bestNamedTemp: Float? = null
+                var bestNamedTemp: Float? = null
         var bestNamedLabel = ""
         var highestOtherTemp: Float? = null
         var highestOtherLabel = ""
 
-        if (zoneDirs != null) {
-            for (zone in zoneDirs) {
-                val tempFile = File(zone, "temp")
-                val typeFile = File(zone, "type")
-                if (!tempFile.canRead()) continue
+        for (i in 0..64) {
+            val zone = File("/sys/class/thermal/thermal_zone$i")
+            val tempFile = File(zone, "temp")
+            val typeFile = File(zone, "type")
+            if (!tempFile.exists() || !tempFile.canRead()) continue
 
-                try {
-                    val rawVal = tempFile.readText().trim().toFloatOrNull() ?: continue
-                    val tempC = if (rawVal > 200f) rawVal / 1000f else rawVal
-                    if (tempC !in 15f..120f) continue
+            try {
+                val rawVal = tempFile.readText().trim().toFloatOrNull() ?: continue
+                val tempC = if (rawVal > 200f) rawVal / 1000f else rawVal
+                if (tempC !in 15f..120f) continue
 
-                    val typeName = if (typeFile.canRead()) typeFile.readText().trim() else zone.name
-                    val lower = typeName.lowercase()
-
-                    if (lower.contains("batt") || lower.contains("chg") || lower.contains("usb")) {
-                        continue
-                    }
-
-                    val matchesCpuKeyword = lower.contains("cpu") ||
-                        lower.contains("soc") ||
-                        lower.contains("ap_") ||
-                        lower.contains("tsens") ||
-                        lower.contains("mtk") ||
-                        lower.contains("core") ||
-                        lower.contains("cluster") ||
-                        lower.contains("big") ||
-                        lower.contains("little")
-
-                    if (matchesCpuKeyword) {
-                        if (bestNamedTemp == null || tempC > bestNamedTemp) {
-                            bestNamedTemp = tempC
-                            bestNamedLabel = "Temp:$typeName"
-                        }
-                    } else {
-                        if (highestOtherTemp == null || tempC > highestOtherTemp) {
-                            highestOtherTemp = tempC
-                            highestOtherLabel = "Temp:${zone.name}($typeName)"
-                        }
-                    }
-                } catch (_: Exception) {
+                val typeName = if (typeFile.exists() && typeFile.canRead()) {
+                    typeFile.readText().trim()
+                } else {
+                    "zone$i"
                 }
+                val lower = typeName.lowercase()
+
+                if (lower.contains("batt") || lower.contains("chg") || lower.contains("usb")) {
+                    continue
+                }
+
+                val matchesCpuKeyword = lower.contains("cpu") ||
+                    lower.contains("soc") ||
+                    lower.contains("ap_") ||
+                    lower.contains("tsens") ||
+                    lower.contains("mtk") ||
+                    lower.contains("core") ||
+                    lower.contains("cluster") ||
+                    lower.contains("big") ||
+                    lower.contains("little")
+
+                if (matchesCpuKeyword) {
+                    if (bestNamedTemp == null || tempC > bestNamedTemp) {
+                        bestNamedTemp = tempC
+                        bestNamedLabel = "Temp:$typeName"
+                    }
+                } else {
+                    if (highestOtherTemp == null || tempC > highestOtherTemp) {
+                        highestOtherTemp = tempC
+                        highestOtherLabel = "Temp:tz$i($typeName)"
+                    }
+                }
+            } catch (_: Exception) {
             }
         }
+
 
         if (bestNamedTemp != null) {
             return bestNamedTemp to bestNamedLabel
