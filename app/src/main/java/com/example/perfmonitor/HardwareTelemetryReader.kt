@@ -14,7 +14,8 @@ data class TelemetrySnapshot(
     val cpuPercent: Int,
     val gpuPercent: Int?,
     val cpuTempC: Float?,
-    val sourceSummary: String
+    val sourceSummary: String,
+    val readableZones: String
 )
 
 class HardwareTelemetryReader(private val context: Context) {
@@ -35,12 +36,44 @@ class HardwareTelemetryReader(private val context: Context) {
         val (tempC, tempSrc) = readCpuTemperatureC()
         sources.add(tempSrc)
 
+        val zonesText = scanReadableThermalZones()
+
         return TelemetrySnapshot(
             cpuPercent = cpuPct,
             gpuPercent = gpuPct,
             cpuTempC = tempC,
-            sourceSummary = sources.joinToString(" • ")
+            sourceSummary = sources.joinToString(" • "),
+            readableZones = zonesText
         )
+    }
+
+    fun scanReadableThermalZones(): String {
+        val thermalBase = File("/sys/class/thermal")
+        val zones = thermalBase.listFiles { file ->
+            file.isDirectory && file.name.startsWith("thermal_zone")
+        }?.sortedBy { it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE }
+            ?: return "Zones: không tìm thấy /sys/class/thermal"
+
+        val items = mutableListOf<String>()
+        for (zone in zones) {
+            val tempFile = File(zone, "temp")
+            val typeFile = File(zone, "type")
+            if (!tempFile.canRead()) continue
+
+            try {
+                val raw = tempFile.readText().trim().toFloatOrNull() ?: continue
+                val tempC = if (raw > 200f) raw / 1000f else raw
+                val typeName = if (typeFile.canRead()) typeFile.readText().trim() else zone.name
+                items.add("${zone.name}($typeName): ${String.format("%.1f", tempC)}°C")
+            } catch (_: Exception) {
+            }
+        }
+
+        return if (items.isEmpty()) {
+            "Zones đọc được: 0 (bị SELinux chặn)"
+        } else {
+            "Zones đọc được (${items.size}): " + items.joinToString(" | ")
+        }
     }
 
     private fun readCpuUsagePercent(): Pair<Int, String> {
@@ -92,7 +125,6 @@ class HardwareTelemetryReader(private val context: Context) {
 
         if (freqInfo != null) {
             val (avgRatio, peakMhz) = freqInfo
-            // Kết hợp tỷ lệ xung nhịp và mức hoạt động tiến trình để tránh báo vống khi máy nhàn
             val combined = ((avgRatio * 45f) + (procCount.coerceAtMost(20) * 1.1f))
                 .roundToInt()
                 .coerceIn(2, 95)
@@ -207,6 +239,8 @@ class HardwareTelemetryReader(private val context: Context) {
     }
 
     private fun readCpuTemperatureC(): Pair<Float?, String> {
+        val batteryTempC = readBatteryTempC()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 val hpm = context.getSystemService(Context.HARDWARE_PROPERTIES_SERVICE) as? HardwarePropertiesManager
@@ -229,9 +263,10 @@ class HardwareTelemetryReader(private val context: Context) {
             file.isDirectory && file.name.startsWith("thermal_zone")
         }
 
-        var bestScore = Int.MIN_VALUE
-        var bestTemp: Float? = null
-        var bestLabel = ""
+        var bestNamedTemp: Float? = null
+        var bestNamedLabel = ""
+        var highestOtherTemp: Float? = null
+        var highestOtherLabel = ""
 
         if (zoneDirs != null) {
             for (zone in zoneDirs) {
@@ -247,36 +282,53 @@ class HardwareTelemetryReader(private val context: Context) {
                     val typeName = if (typeFile.canRead()) typeFile.readText().trim() else zone.name
                     val lower = typeName.lowercase()
 
-                    var score = 0
-                    if (lower.contains("cpu") || lower.contains("soc") || lower.contains("ap_")) score += 60
-                    if (lower.contains("mtk") || lower.contains("tsens") || lower.contains("core") || lower.contains("cluster")) score += 40
-                    if (lower.contains("big") || lower.contains("little")) score += 30
-                    if (lower.contains("gpu")) score -= 10
-                    if (lower.contains("skin") || lower.contains("shell") || lower.contains("wifi") || lower.contains("pa")) score -= 30
-                    if (lower.contains("batt") || lower.contains("chg") || lower.contains("usb")) score -= 100
+                    if (lower.contains("batt") || lower.contains("chg") || lower.contains("usb")) {
+                        continue
+                    }
 
-                    // Cộng nhẹ theo nhiệt độ để ưu tiên cảm biến thực sự phản hồi nhiệt trên chip
-                    val totalScore = score + tempC.roundToInt()
-                    if (totalScore > bestScore) {
-                        bestScore = totalScore
-                        bestTemp = tempC
-                        bestLabel = "Temp:$typeName"
+                    val matchesCpuKeyword = lower.contains("cpu") ||
+                        lower.contains("soc") ||
+                        lower.contains("ap_") ||
+                        lower.contains("tsens") ||
+                        lower.contains("mtk") ||
+                        lower.contains("core") ||
+                        lower.contains("cluster") ||
+                        lower.contains("big") ||
+                        lower.contains("little")
+
+                    if (matchesCpuKeyword) {
+                        if (bestNamedTemp == null || tempC > bestNamedTemp) {
+                            bestNamedTemp = tempC
+                            bestNamedLabel = "Temp:$typeName"
+                        }
+                    } else {
+                        if (highestOtherTemp == null || tempC > highestOtherTemp) {
+                            highestOtherTemp = tempC
+                            highestOtherLabel = "Temp:${zone.name}($typeName)"
+                        }
                     }
                 } catch (_: Exception) {
                 }
             }
         }
 
-        if (bestTemp != null && bestScore > -50) {
-            return bestTemp to bestLabel
+        if (bestNamedTemp != null) {
+            return bestNamedTemp to bestNamedLabel
+        }
+        if (highestOtherTemp != null) {
+            return highestOtherTemp to highestOtherLabel
         }
 
-        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val tenthsC = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
-        if (tenthsC > 0) {
-            return (tenthsC / 10f) to "Temp:BattFallback"
+        if (batteryTempC != null) {
+            return batteryTempC to "Temp:BattFallback"
         }
 
         return null to "Temp:N/A"
+    }
+
+    private fun readBatteryTempC(): Float? {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val tenthsC = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        return if (tenthsC > 0) tenthsC / 10f else null
     }
 }
