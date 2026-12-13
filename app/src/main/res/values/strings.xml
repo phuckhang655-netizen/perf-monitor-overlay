@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Perf Monitor</string>
+    <string name="overlay_channel_name">Theo dõi hiệu năng Overlay</string>
+</resources>
