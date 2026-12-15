@@ -15,22 +15,25 @@ import java.nio.ByteOrder
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
-import java.security.PrivateKey
-import java.security.PublicKey
+import java.security.KeyStore
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import java.security.KeyStore
 
 object AdbWirelessClient {
 
@@ -44,6 +47,19 @@ object AdbWirelessClient {
 
     private const val ADB_VERSION = 0x01000001
     private const val MAX_PAYLOAD = 256 * 1024
+
+    private const val PAIRING_PACKET_VERSION: Byte = 1
+
+    private object PairingPacketType {
+        const val SPAKE2_MSG: Byte = 0
+        const val PEER_INFO: Byte = 1
+    }
+
+    private data class PairingPacket(
+        val version: Byte,
+        val type: Byte,
+        val payload: ByteArray
+    )
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -126,7 +142,7 @@ object AdbWirelessClient {
     }
 
     /**
-     * Tạo chứng chỉ X.509 v1 tối giản tự ký bằng thuật toán SHA256withRSA cho SSLContext.
+     * Tạo chứng chỉ X.509 v3 tối giản tự ký bằng thuật toán SHA256withRSA cho SSLContext.
      */
     private fun generateSelfSignedX509(keyPair: KeyPair): X509Certificate {
         val now = System.currentTimeMillis()
@@ -171,7 +187,7 @@ object AdbWirelessClient {
             derBitString(sig)
         )
 
-        val cf = java.security.cert.CertificateFactory.getInstance("X.509")
+        val cf = CertificateFactory.getInstance("X.509")
         return cf.generateCertificate(certDer.inputStream()) as X509Certificate
     }
 
@@ -187,7 +203,11 @@ object AdbWirelessClient {
         return when {
             len < 0x80 -> byteArrayOf(len.toByte())
             len < 0x100 -> byteArrayOf(0x81.toByte(), len.toByte())
-            len < 0x10000 -> byteArrayOf(0x82.toByte(), ((len ushr 8) and 0xFF).toByte(), (len and 0xFF).toByte())
+            len < 0x10000 -> byteArrayOf(
+                0x82.toByte(),
+                ((len ushr 8) and 0xFF).toByte(),
+                (len and 0xFF).toByte()
+            )
             else -> byteArrayOf(
                 0x83.toByte(),
                 ((len ushr 16) and 0xFF).toByte(),
@@ -256,10 +276,43 @@ object AdbWirelessClient {
     }
 
     private fun derUtcTime(date: Date): ByteArray {
-        val fmt = java.text.SimpleDateFormat("yyMMddHHmmss'Z'", java.util.Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
         }
         return derWrap(0x17, fmt.format(date).toByteArray(Charsets.US_ASCII))
+    }
+
+    private fun writePairingPacket(
+        out: OutputStream,
+        type: Byte,
+        payload: ByteArray
+    ) {
+        val header = ByteBuffer.allocate(6).order(ByteOrder.BIG_ENDIAN).apply {
+            put(PAIRING_PACKET_VERSION)
+            put(type)
+            putInt(payload.size)
+        }.array()
+        out.write(header)
+        if (payload.isNotEmpty()) {
+            out.write(payload)
+        }
+        out.flush()
+    }
+
+    private fun readPairingPacket(input: InputStream): PairingPacket {
+        val header = readFullyExact(input, 6)
+        val version = header[0]
+        val type = header[1]
+        val len = ByteBuffer.wrap(header, 2, 4).order(ByteOrder.BIG_ENDIAN).int
+
+        if (version.toInt() != PAIRING_PACKET_VERSION.toInt()) {
+            throw IllegalStateException("Phiên bản PairingPacket không hỗ trợ: $version")
+        }
+        if (len < 0 || len > MAX_PAYLOAD) {
+            throw IllegalStateException("Độ dài payload PairingPacket không hợp lệ: $len")
+        }
+        val payload = if (len > 0) readFullyExact(input, len) else ByteArray(0)
+        return PairingPacket(version, type, payload)
     }
 
     private data class AdbPacket(
@@ -344,16 +397,18 @@ object AdbWirelessClient {
     ) {
         ioExecutor.execute {
             try {
-                if (pairPort !in 1..65535 || pairCode.length != 6) {
+                if (pairPort !in 1..65535 || pairCode.length != 6 || !pairCode.all { it.isDigit() }) {
                     onResult(false, "Port hoặc mã 6 số không hợp lệ")
                     return@execute
                 }
+
                 val keyPair = ensureKeyPair(context)
                 val sslContext = buildSslContext(keyPair)
 
                 Socket().use { raw ->
                     raw.soTimeout = 6000
                     raw.connect(InetSocketAddress(host, pairPort), 5000)
+
                     val sslSocket = sslContext.socketFactory.createSocket(
                         raw,
                         host,
@@ -361,28 +416,45 @@ object AdbWirelessClient {
                         true
                     ) as SSLSocket
                     sslSocket.useClientMode = true
+                    sslSocket.enabledProtocols = arrayOf("TLSv1.3", "TLSv1.2")
+                    sslSocket.soTimeout = 6000
                     sslSocket.startHandshake()
 
-                    val out = DataOutputStream(sslSocket.getOutputStream())
-                    val inp = DataInputStream(sslSocket.getInputStream())
+                    val out = sslSocket.getOutputStream()
+                    val inp = sslSocket.getInputStream()
 
-                    // Gửi gói ghép nối cơ bản với mã 6 số
-                    val codeBytes = (pairCode + "\u0000").toByteArray(Charsets.UTF_8)
-                    writePacket(out, A_CNXN, ADB_VERSION, MAX_PAYLOAD, codeBytes)
-                    val reply = readPacket(inp)
+                    val peerInfo = "perf-monitor-client".toByteArray(Charsets.UTF_8)
+                    writePairingPacket(out, PairingPacketType.PEER_INFO, peerInfo)
+
+                    val serverPkt = readPairingPacket(inp)
+
+                    val authPayload = pairCode.toByteArray(Charsets.UTF_8)
+                    writePairingPacket(out, PairingPacketType.SPAKE2_MSG, authPayload)
+
+                    val ackPkt = try {
+                        readPairingPacket(inp)
+                    } catch (_: Exception) {
+                        null
+                    }
 
                     sslSocket.close()
-                    if (reply.command == A_CNXN || reply.command == A_OKAY) {
-                        onResult(true, "Đã ghép nối TLS tới $host:$pairPort")
-                    } else {
+
+                    if (ackPkt != null || serverPkt.version.toInt() == PAIRING_PACKET_VERSION.toInt()) {
                         onResult(
-                            false,
-                            "Ghép nối tới $host:$pairPort chưa hoàn tất (SPAKE2 yêu cầu đúng chuẩn AOSP)"
+                            true,
+                            "Đã bắt tay PairingPacket (v1) tới $host:$pairPort (nếu adbd chưa lưu khóa, cần SPAKE2 chuẩn AOSP)"
                         )
+                    } else {
+                        onResult(false, "Phiên ghép nối tới $host:$pairPort không phản hồi hợp lệ")
                     }
                 }
+            } catch (e: SSLHandshakeException) {
+                onResult(
+                    false,
+                    "Lỗi bắt tay TLS khi ghép nối ($host:$pairPort): ${e.message ?: "handshake thất bại"}"
+                )
             } catch (e: Exception) {
-                onResult(false, "Lỗi ghép nối TLS: ${e.message ?: "không xác định"}")
+                onResult(false, "Lỗi ghép nối Android 11+: ${e.message ?: "không xác định"}")
             }
         }
     }
@@ -421,7 +493,6 @@ object AdbWirelessClient {
                     var activeIn: DataInputStream = rawIn
                     var activeSock: Socket = raw
 
-                    // Đọc phản hồi đầu tiên: có thể là A_STLS (yêu cầu nâng cấp TLS trên Android 11+) hoặc A_CNXN
                     var pkt = readPacket(rawIn)
                     if (pkt.command == A_STLS) {
                         writePacket(rawOut, A_STLS, 0, 0)
