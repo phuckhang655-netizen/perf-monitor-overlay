@@ -497,6 +497,9 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener {
                         MonitorPrefs.setPollIntervalMs(this@MainActivity, ms)
                         refreshSelection(ms)
+                        if (AdbWirelessClient.isConnected) {
+                            AdbWirelessClient.startSamplingLoop(packageName, ms)
+                        }
                         uiHandler.removeCallbacks(localPollRunnable)
                         uiHandler.post(localPollRunnable)
                     }
@@ -561,9 +564,11 @@ class MainActivity : AppCompatActivity() {
         val tvAdbStatus = TextView(this).apply {
             textSize = 11f
             setPadding(0, dp(4), 0, dp(8))
-            val isSavedConnected = prefs.getBoolean("key_adb_connected", false)
             val savedDebugPort = prefs.getString("key_adb_debug_port", "") ?: ""
-            if (isSavedConnected && savedDebugPort.isNotEmpty()) {
+            if (AdbWirelessClient.isConnected && AdbWirelessClient.activeDebugPort != null) {
+                text = "Trạng thái ADB: Đã kết nối 127.0.0.1:${AdbWirelessClient.activeDebugPort}"
+                setTextColor(Color.parseColor("#34D399"))
+            } else if (savedDebugPort.isNotEmpty()) {
                 text = "Trạng thái ADB: Đã lưu cổng $savedDebugPort (chờ kết nối phiên)"
                 setTextColor(Color.parseColor("#34D399"))
             } else {
@@ -654,18 +659,32 @@ class MainActivity : AppCompatActivity() {
                 rightMargin = dp(6)
             }
             setOnClickListener {
-                val pairPort = etPairPort.text.toString().trim()
+                val pairPortStr = etPairPort.text.toString().trim()
                 val pairCode = etPairCode.text.toString().trim()
+                val pairPort = pairPortStr.toIntOrNull()
 
-                if (pairPort.isEmpty() || pairCode.length != 6) {
+                if (pairPort == null || pairCode.length != 6) {
                     tvAdbStatus.text = "Trạng thái ADB: Nhập đủ Pair Port và mã ghép nối 6 số"
                     tvAdbStatus.setTextColor(Color.parseColor("#F87171"))
                     return@setOnClickListener
                 }
 
-                prefs.edit().putString("key_adb_pair_port", pairPort).apply()
+                prefs.edit().putString("key_adb_pair_port", pairPortStr).apply()
                 tvAdbStatus.text = "Trạng thái ADB: Đang ghép nối tới cổng $pairPort..."
                 tvAdbStatus.setTextColor(Color.parseColor("#FBBF24"))
+
+                AdbWirelessClient.pairDevice(
+                    context = this@MainActivity,
+                    pairPort = pairPort,
+                    pairCode = pairCode
+                ) { ok, message ->
+                    runOnUiThread {
+                        tvAdbStatus.text = "Trạng thái ADB: $message"
+                        tvAdbStatus.setTextColor(
+                            Color.parseColor(if (ok) "#34D399" else "#F87171")
+                        )
+                    }
+                }
             }
         }
 
@@ -681,21 +700,37 @@ class MainActivity : AppCompatActivity() {
                 1f
             )
             setOnClickListener {
-                val debugPort = etDebugPort.text.toString().trim()
+                val debugPortStr = etDebugPort.text.toString().trim()
+                val debugPort = debugPortStr.toIntOrNull()
 
-                if (debugPort.isEmpty()) {
+                if (debugPort == null) {
                     tvAdbStatus.text = "Trạng thái ADB: Nhập Debug Port (Gỡ lỗi không dây)"
                     tvAdbStatus.setTextColor(Color.parseColor("#F87171"))
                     return@setOnClickListener
                 }
 
                 prefs.edit()
-                    .putString("key_adb_debug_port", debugPort)
+                    .putString("key_adb_debug_port", debugPortStr)
                     .putBoolean("key_adb_connected", true)
                     .apply()
 
-                tvAdbStatus.text = "Trạng thái ADB: Đã kết nối 127.0.0.1:$debugPort"
-                tvAdbStatus.setTextColor(Color.parseColor("#34D399"))
+                tvAdbStatus.text = "Trạng thái ADB: Đang kết nối 127.0.0.1:$debugPort..."
+                tvAdbStatus.setTextColor(Color.parseColor("#FBBF24"))
+
+                val intervalMs = MonitorPrefs.getPollIntervalMs(this@MainActivity)
+                AdbWirelessClient.connectShell(
+                    context = this@MainActivity,
+                    debugPort = debugPort,
+                    selfPackageName = packageName,
+                    periodMs = intervalMs
+                ) { ok, message ->
+                    runOnUiThread {
+                        tvAdbStatus.text = "Trạng thái ADB: $message"
+                        tvAdbStatus.setTextColor(
+                            Color.parseColor(if (ok) "#34D399" else "#F87171")
+                        )
+                    }
+                }
             }
         }
 
