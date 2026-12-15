@@ -461,12 +461,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMetrics() {
+        val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
         val showCpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_CPU, true)
         val showGpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_GPU, true)
         val showRam = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_RAM, true)
         val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
         val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
 
+        val showGauges = !isCompact
         gaugeCpu?.visibility = if (showCpu) View.VISIBLE else View.GONE
         gaugeGpu?.visibility = if (showGpu) View.VISIBLE else View.GONE
         gaugeRam?.visibility = if (showRam) View.VISIBLE else View.GONE
