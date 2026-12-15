@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,7 +16,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -81,6 +82,7 @@ class MainActivity : AppCompatActivity() {
 
     private val localPollRunnable = object : Runnable {
         override fun run() {
+            val intervalMs = MonitorPrefs.getPollIntervalMs(this@MainActivity)
             if (!OverlayMonitorService.isOverlayRunning) {
                 val snap = telemetryReader.readSnapshot()
                 lastCpu = snap.cpuPercent
@@ -94,7 +96,7 @@ class MainActivity : AppCompatActivity() {
                 renderMetrics()
             }
             updateUiState()
-            uiHandler.postDelayed(this, 1000L)
+            uiHandler.postDelayed(this, intervalMs)
         }
     }
 
@@ -164,6 +166,7 @@ class MainActivity : AppCompatActivity() {
         }
         fpsSampler.start()
         updateUiState()
+        uiHandler.removeCallbacks(localPollRunnable)
         uiHandler.post(localPollRunnable)
     }
 
@@ -181,6 +184,15 @@ class MainActivity : AppCompatActivity() {
         return (value * resources.displayMetrics.density).toInt()
     }
 
+    private fun boxBg(fillHex: String, strokeHex: String, radiusDp: Int = 10): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(Color.parseColor(fillHex))
+            setStroke(dp(1).coerceAtLeast(1), Color.parseColor(strokeHex))
+        }
+    }
+
     private fun attachGaugesAndToggles() {
         val targetGroup = when (val root = binding.root) {
             is ViewGroup -> {
@@ -196,7 +208,7 @@ class MainActivity : AppCompatActivity() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            setBackgroundColor(Color.parseColor("#111827"))
+            background = boxBg("#111827", "#23304A", 14)
             val lp = ViewGroup.MarginLayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -240,14 +252,6 @@ class MainActivity : AppCompatActivity() {
         }
         panel.addView(extView)
 
-        val scrollToggles = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-        }
-        val togglesRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
         val toggleSpecs = listOf(
             "CPU" to MonitorPrefs.KEY_CPU,
             "GPU" to MonitorPrefs.KEY_GPU,
@@ -256,23 +260,54 @@ class MainActivity : AppCompatActivity() {
             "FPS" to MonitorPrefs.KEY_FPS
         )
 
-        for ((title, prefKey) in toggleSpecs) {
-            val sw = SwitchCompat(this).apply {
-                text = title
-                textSize = 12f
-                setTextColor(Color.parseColor("#F8FAFC"))
-                isChecked = MonitorPrefs.isEnabled(this@MainActivity, prefKey, true)
-                setPadding(dp(6), 0, dp(10), 0)
-                setOnCheckedChangeListener { _, checked ->
-                    MonitorPrefs.setEnabled(this@MainActivity, prefKey, checked)
-                    renderMetrics()
-                }
-            }
-            togglesRow.addView(sw)
+        val switchesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
-        scrollToggles.addView(togglesRow)
-        panel.addView(scrollToggles)
+        toggleSpecs.chunked(3).forEachIndexed { rowIdx, rowItems ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (rowIdx > 0) topMargin = dp(6)
+                }
+            }
+
+            rowItems.forEachIndexed { colIdx, (title, prefKey) ->
+                val sw = SwitchCompat(this).apply {
+                    text = title
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#F8FAFC"))
+                    isChecked = MonitorPrefs.isEnabled(this@MainActivity, prefKey, true)
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    background = boxBg("#172238", "#2B3B5A", 10)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply {
+                        if (colIdx < rowItems.lastIndex) rightMargin = dp(6)
+                    }
+                    setOnCheckedChangeListener { _, checked ->
+                        MonitorPrefs.setEnabled(this@MainActivity, prefKey, checked)
+                        renderMetrics()
+                    }
+                }
+                row.addView(sw)
+            }
+
+            switchesContainer.addView(row)
+        }
+
+        panel.addView(switchesContainer)
+        panel.addView(buildPollIntervalSection())
 
         val dumpView = TextView(this).apply {
             textSize = 11f
@@ -288,6 +323,107 @@ class MainActivity : AppCompatActivity() {
         gaugeRam = ramView
         tvExtendedMetrics = extView
         tvThermalDump = dumpView
+    }
+
+    private fun buildPollIntervalSection(): LinearLayout {
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = boxBg("#0E1626", "#25344F", 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val tvTitle = TextView(this).apply {
+            text = "Độ trễ cập nhật (8 mốc)"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val tvCurrent = TextView(this).apply {
+            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        header.addView(tvTitle)
+        header.addView(tvCurrent)
+        section.addView(header)
+
+        val buttons = mutableMapOf<Long, TextView>()
+
+        fun refreshSelection(selectedMs: Long) {
+            tvCurrent.text = "${selectedMs} ms"
+            buttons.forEach { (ms, btn) ->
+                val selected = ms == selectedMs
+                btn.setTextColor(
+                    if (selected) Color.parseColor("#06101D") else Color.parseColor("#CBD5E1")
+                )
+                btn.setTypeface(btn.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                btn.background = if (selected) {
+                    boxBg("#38BDF8", "#7DD3FC", 8)
+                } else {
+                    boxBg("#162136", "#2A3B5C", 8)
+                }
+            }
+        }
+
+        MonitorPrefs.POLL_INTERVAL_OPTIONS_MS.chunked(4).forEachIndexed { rowIdx, chunk ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(if (rowIdx == 0) 8 else 6)
+                }
+            }
+
+            chunk.forEachIndexed { colIdx, ms ->
+                val btn = TextView(this).apply {
+                    text = "${ms}ms"
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(7), 0, dp(7))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply {
+                        if (colIdx < chunk.lastIndex) rightMargin = dp(6)
+                    }
+                    setOnClickListener {
+                        MonitorPrefs.setPollIntervalMs(this@MainActivity, ms)
+                        refreshSelection(ms)
+                        uiHandler.removeCallbacks(localPollRunnable)
+                        uiHandler.post(localPollRunnable)
+                    }
+                }
+                buttons[ms] = btn
+                row.addView(btn)
+            }
+
+            section.addView(row)
+        }
+
+        refreshSelection(MonitorPrefs.getPollIntervalMs(this))
+        return section
     }
 
     private fun updateUiState() {
