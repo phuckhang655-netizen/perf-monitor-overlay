@@ -11,22 +11,41 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import com.example.perfmonitor.databinding.ActivityMainBinding
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_RAM = "extra_ram"
+        const val EXTRA_RAM_USED_GB = "extra_ram_used_gb"
+        const val EXTRA_RAM_TOTAL_GB = "extra_ram_total_gb"
+    }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var telemetryReader: HardwareTelemetryReader
     private lateinit var fpsSampler: FpsSampler
     private val uiHandler = Handler(Looper.getMainLooper())
 
+    private var gaugeCpu: CircularPercentView? = null
+    private var gaugeGpu: CircularPercentView? = null
+    private var gaugeRam: CircularPercentView? = null
+    private var tvExtendedMetrics: TextView? = null
     private var tvThermalDump: TextView? = null
+
     private var localFps = 0
     private var lastCpu = 0
     private var lastGpu: Int? = null
+    private var lastRam = 0
+    private var lastRamUsedGb = 0f
+    private var lastRamTotalGb = 0f
     private var lastTemp: Float? = null
     private var lastSource = ""
     private var lastZones = ""
@@ -38,6 +57,19 @@ class MainActivity : AppCompatActivity() {
                 lastCpu = intent.getIntExtra(OverlayMonitorService.EXTRA_CPU, lastCpu)
                 val g = intent.getIntExtra(OverlayMonitorService.EXTRA_GPU, -1)
                 lastGpu = if (g >= 0) g else null
+
+                val r = intent.getIntExtra(EXTRA_RAM, -1)
+                if (r >= 0) {
+                    lastRam = r
+                    lastRamUsedGb = intent.getFloatExtra(EXTRA_RAM_USED_GB, lastRamUsedGb)
+                    lastRamTotalGb = intent.getFloatExtra(EXTRA_RAM_TOTAL_GB, lastRamTotalGb)
+                } else {
+                    val snap = telemetryReader.readSnapshot()
+                    lastRam = snap.ramPercent
+                    lastRamUsedGb = snap.ramUsedGb
+                    lastRamTotalGb = snap.ramTotalGb
+                }
+
                 val t = intent.getFloatExtra(OverlayMonitorService.EXTRA_TEMP, -1f)
                 lastTemp = if (t > 0f) t else null
                 lastSource = intent.getStringExtra(OverlayMonitorService.EXTRA_SOURCE) ?: lastSource
@@ -53,6 +85,9 @@ class MainActivity : AppCompatActivity() {
                 val snap = telemetryReader.readSnapshot()
                 lastCpu = snap.cpuPercent
                 lastGpu = snap.gpuPercent
+                lastRam = snap.ramPercent
+                lastRamUsedGb = snap.ramUsedGb
+                lastRamTotalGb = snap.ramTotalGb
                 lastTemp = snap.cpuTempC
                 lastSource = snap.sourceSummary
                 lastZones = snap.readableZones
@@ -67,9 +102,19 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        attachThermalDumpView()
+        attachGaugesAndToggles()
 
         telemetryReader = HardwareTelemetryReader(this)
+        val initialSnap = telemetryReader.readSnapshot()
+        lastCpu = initialSnap.cpuPercent
+        lastGpu = initialSnap.gpuPercent
+        lastRam = initialSnap.ramPercent
+        lastRamUsedGb = initialSnap.ramUsedGb
+        lastRamTotalGb = initialSnap.ramTotalGb
+        lastTemp = initialSnap.cpuTempC
+        lastSource = initialSnap.sourceSummary
+        lastZones = initialSnap.readableZones
+
         fpsSampler = FpsSampler { fps ->
             localFps = fps
             renderMetrics()
@@ -105,6 +150,8 @@ class MainActivity : AppCompatActivity() {
             }
             uiHandler.postDelayed({ updateUiState() }, 250L)
         }
+
+        renderMetrics()
     }
 
     override fun onResume() {
@@ -130,7 +177,11 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    private fun attachThermalDumpView() {
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    private fun attachGaugesAndToggles() {
         val targetGroup = when (val root = binding.root) {
             is ViewGroup -> {
                 if (root.childCount == 1 && root.getChildAt(0) is ViewGroup) {
@@ -142,12 +193,100 @@ class MainActivity : AppCompatActivity() {
             else -> null
         } ?: return
 
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setBackgroundColor(Color.parseColor("#111827"))
+            val lp = ViewGroup.MarginLayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(12), dp(12), dp(12), dp(8))
+            }
+            layoutParams = lp
+        }
+
+        val gaugesRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(8))
+        }
+
+        val cpuView = CircularPercentView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        }
+        val gpuView = CircularPercentView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        }
+        val ramView = CircularPercentView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        }
+
+        gaugesRow.addView(cpuView)
+        gaugesRow.addView(gpuView)
+        gaugesRow.addView(ramView)
+        panel.addView(gaugesRow)
+
+        val extView = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(dp(4), dp(2), dp(4), dp(8))
+        }
+        panel.addView(extView)
+
+        val scrollToggles = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val togglesRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val toggleSpecs = listOf(
+            "CPU" to MonitorPrefs.KEY_CPU,
+            "GPU" to MonitorPrefs.KEY_GPU,
+            "RAM" to MonitorPrefs.KEY_RAM,
+            "Temp" to MonitorPrefs.KEY_TEMP,
+            "FPS" to MonitorPrefs.KEY_FPS
+        )
+
+        for ((title, prefKey) in toggleSpecs) {
+            val sw = SwitchCompat(this).apply {
+                text = title
+                textSize = 12f
+                setTextColor(Color.parseColor("#F8FAFC"))
+                isChecked = MonitorPrefs.isEnabled(this@MainActivity, prefKey, true)
+                setPadding(dp(6), 0, dp(10), 0)
+                setOnCheckedChangeListener { _, checked ->
+                    MonitorPrefs.setEnabled(this@MainActivity, prefKey, checked)
+                    renderMetrics()
+                }
+            }
+            togglesRow.addView(sw)
+        }
+
+        scrollToggles.addView(togglesRow)
+        panel.addView(scrollToggles)
+
         val dumpView = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(24, 16, 24, 24)
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
+
+        targetGroup.addView(panel)
         targetGroup.addView(dumpView)
+
+        gaugeCpu = cpuView
+        gaugeGpu = gpuView
+        gaugeRam = ramView
+        tvExtendedMetrics = extView
         tvThermalDump = dumpView
     }
 
@@ -167,12 +306,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMetrics() {
-        val fpsText = if (localFps > 0) "$localFps" else "--"
-        val gpuText = if (lastGpu != null) "${lastGpu}%" else "N/A"
-        val tempText = if (lastTemp != null) String.format("%.1f°C", lastTemp) else "N/A"
+        val showCpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_CPU, true)
+        val showGpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_GPU, true)
+        val showRam = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_RAM, true)
+        val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
+        val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
 
-        binding.tvLiveMetrics.text =
-            "FPS: $fpsText | CPU: ${lastCpu}% | GPU: $gpuText | CPU Temp: $tempText"
+        gaugeCpu?.visibility = if (showCpu) View.VISIBLE else View.GONE
+        gaugeGpu?.visibility = if (showGpu) View.VISIBLE else View.GONE
+        gaugeRam?.visibility = if (showRam) View.VISIBLE else View.GONE
+
+        gaugeCpu?.setData(lastCpu, "#38BDF8", "CPU")
+        gaugeGpu?.setData(lastGpu ?: 0, "#A78BFA", "GPU")
+        gaugeRam?.setData(lastRam, "#34D399", "RAM")
+
+        val parts = mutableListOf<String>()
+        if (showFps) {
+            val fpsText = if (localFps > 0) "$localFps" else "--"
+            parts.add("FPS: $fpsText")
+        }
+        if (showCpu) {
+            parts.add("CPU: ${lastCpu}%")
+        }
+        if (showGpu) {
+            val gpuText = if (lastGpu != null) "${lastGpu}%" else "N/A"
+            parts.add("GPU: $gpuText")
+        }
+        if (showRam) {
+            val memDetail = if (lastRamTotalGb > 0f) {
+                " (${String.format("%.1f", lastRamUsedGb)}/${String.format("%.1f", lastRamTotalGb)}G)"
+            } else {
+                ""
+            }
+            parts.add("RAM: ${lastRam}%$memDetail")
+        }
+        if (showTemp) {
+            val tempText = if (lastTemp != null) String.format("%.1f°C", lastTemp) else "N/A"
+            parts.add("Temp: $tempText")
+        }
+
+        val summaryLine = if (parts.isEmpty()) {
+            "Đang ẩn tất cả chỉ số"
+        } else {
+            parts.joinToString(" | ")
+        }
+
+        binding.tvLiveMetrics.text = summaryLine
+        tvExtendedMetrics?.text = summaryLine
 
         if (lastSource.isNotEmpty()) {
             binding.tvSensorSource.text = "Nguồn dữ liệu: $lastSource"
