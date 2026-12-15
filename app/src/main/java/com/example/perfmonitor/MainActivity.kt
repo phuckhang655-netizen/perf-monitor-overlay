@@ -1,9 +1,11 @@
 package com.example.perfmonitor
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -21,9 +23,12 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.example.perfmonitor.databinding.ActivityMainBinding
 
 class MainActivity : AppCompatActivity() {
@@ -32,12 +37,17 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_RAM = "extra_ram"
         const val EXTRA_RAM_USED_GB = "extra_ram_used_gb"
         const val EXTRA_RAM_TOTAL_GB = "extra_ram_total_gb"
+        private const val REQ_POST_NOTIFICATIONS = 3001
     }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var telemetryReader: HardwareTelemetryReader
     private lateinit var fpsSampler: FpsSampler
     private val uiHandler = Handler(Looper.getMainLooper())
+
+    private var rootScrollView: ScrollView? = null
+    private var adbSectionView: LinearLayout? = null
+    private var etPairPortInput: EditText? = null
 
     private var gaugeCpu: CircularPercentView? = null
     private var gaugeGpu: CircularPercentView? = null
@@ -108,6 +118,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        rootScrollView = binding.root as? ScrollView
         attachGaugesAndToggles()
 
         telemetryReader = HardwareTelemetryReader(this)
@@ -157,7 +168,53 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed({ updateUiState() }, 250L)
         }
 
+        handleIntentFocus(intent)
         renderMetrics()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntentFocus(intent)
+    }
+
+    private fun handleIntentFocus(intent: Intent?) {
+        if (intent?.getBooleanExtra("focus_adb_pairing", false) == true) {
+            adbSectionView?.post {
+                rootScrollView?.smoothScrollTo(0, adbSectionView?.top ?: 0)
+                etPairPortInput?.requestFocus()
+            }
+        }
+    }
+
+    private fun ensureNotificationPermissionAndShowHelper(portHint: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    REQ_POST_NOTIFICATIONS
+                )
+                return
+            }
+        }
+        AdbPairingNotificationHelper.showPairingHelperNotification(this, portHint)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            val portHint = etPairPortInput?.text?.toString()?.trim() ?: ""
+            AdbPairingNotificationHelper.showPairingHelperNotification(this, portHint)
+        }
     }
 
     override fun onResume() {
@@ -333,7 +390,10 @@ class MainActivity : AppCompatActivity() {
         panel.addView(swCompact)
 
         panel.addView(buildPollIntervalSection())
-        panel.addView(buildAdbWirelessSection())
+
+        val adbSection = buildAdbWirelessSection()
+        adbSectionView = adbSection
+        panel.addView(adbSection)
 
         val dumpView = TextView(this).apply {
             textSize = 11f
@@ -528,6 +588,7 @@ class MainActivity : AppCompatActivity() {
         ).apply {
             (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(6)
         }
+        etPairPortInput = etPairPort
 
         val etPairCode = styledInput(
             hintText = "Mã 6 số",
@@ -546,6 +607,27 @@ class MainActivity : AppCompatActivity() {
         inputRow.addView(etPairPort)
         inputRow.addView(etPairCode)
         inputRow.addView(etDebugPort)
+
+        val btnNotifHelper = Button(this).apply {
+            text = "Thông báo ghép nối nhanh (kiểu Shizuku)"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#38BDF8"))
+            background = boxBg("#132036", "#2B4C7E", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener {
+                val hintPort = etPairPort.text.toString().trim()
+                prefs.edit().putString("key_adb_pair_port", hintPort).apply()
+                ensureNotificationPermissionAndShowHelper(hintPort)
+                tvAdbStatus.text = "Trạng thái ADB: Đã gửi thông báo ghép nối nhanh"
+                tvAdbStatus.setTextColor(Color.parseColor("#38BDF8"))
+            }
+        }
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -623,6 +705,7 @@ class MainActivity : AppCompatActivity() {
         section.addView(tvTitle)
         section.addView(tvAdbStatus)
         section.addView(inputRow)
+        section.addView(btnNotifHelper)
         section.addView(btnRow)
 
         return section
