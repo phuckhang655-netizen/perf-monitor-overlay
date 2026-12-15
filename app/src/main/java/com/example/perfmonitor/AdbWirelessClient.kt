@@ -1,11 +1,13 @@
 package com.example.perfmonitor
 
 import android.content.Context
+import io.github.rhythmcache.adb.AdbClient
+import io.github.rhythmcache.adb.FileKeyProvider
 import java.io.File
-import java.security.KeyPairGenerator
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 
 object AdbWirelessClient {
 
@@ -29,16 +31,13 @@ object AdbWirelessClient {
     var lastShellError: String? = null
         private set
 
-    fun ensureKeyPair(context: Context): File {
+    @Volatile
+    private var activeClient: AdbClient? = null
+
+    private fun buildKeyProvider(context: Context): FileKeyProvider {
         val keyDir = File(context.filesDir, "adb_keys").apply { mkdirs() }
-        val keyFile = File(keyDir, "adb_key")
-        if (!keyFile.exists()) {
-            val kpg = KeyPairGenerator.getInstance("RSA")
-            kpg.initialize(2048)
-            val pair = kpg.generateKeyPair()
-            keyFile.writeBytes(pair.private.encoded)
-        }
-        return keyFile
+        val keyFile = File(keyDir, "adbkey")
+        return FileKeyProvider(keyFile)
     }
 
     fun pairDevice(
@@ -50,15 +49,17 @@ object AdbWirelessClient {
     ) {
         ioExecutor.execute {
             try {
-                ensureKeyPair(context)
                 if (pairPort !in 1..65535 || pairCode.length != 6) {
                     onResult(false, "Port hoặc mã 6 số không hợp lệ")
                     return@execute
                 }
-                // TODO: Gọi hàm TLS Pairing của thư viện ADB tới $host:$pairPort với mã $pairCode
-                onResult(true, "Đã ghép nối $host:$pairPort (sẵn sàng kết nối Debug Port)")
+                val keyProvider = buildKeyProvider(context)
+                runBlocking {
+                    AdbClient.pairTls(host, pairPort, pairCode, keyProvider)
+                }
+                onResult(true, "Ghép nối TLS thành công tới $host:$pairPort")
             } catch (e: Exception) {
-                onResult(false, "Lỗi ghép nối: ${e.message ?: "không xác định"}")
+                onResult(false, "Lỗi ghép nối TLS: ${e.message ?: "không xác định"}")
             }
         }
     }
@@ -73,20 +74,26 @@ object AdbWirelessClient {
     ) {
         ioExecutor.execute {
             try {
-                ensureKeyPair(context)
                 if (debugPort !in 1..65535) {
                     onResult(false, "Debug Port không hợp lệ")
                     return@execute
                 }
+                closeActiveClient()
+                val keyProvider = buildKeyProvider(context)
+                val client = runBlocking {
+                    AdbClient.connectTls(host, debugPort, keyProvider)
+                }
+                activeClient = client
                 activeDebugPort = debugPort
                 isConnected = true
                 lastShellError = null
                 startSamplingLoop(selfPackageName, periodMs)
-                onResult(true, "Đã mở phiên ADB tới $host:$debugPort")
+                onResult(true, "Đã kết nối shell ADB TLS tới $host:$debugPort")
             } catch (e: Exception) {
+                closeActiveClient()
                 isConnected = false
                 activeDebugPort = null
-                onResult(false, "Lỗi kết nối: ${e.message ?: "không xác định"}")
+                onResult(false, "Lỗi kết nối shell: ${e.message ?: "không xác định"}")
             }
         }
     }
@@ -110,17 +117,37 @@ object AdbWirelessClient {
         pollTask = null
     }
 
+    private fun closeActiveClient() {
+        val current = activeClient
+        activeClient = null
+        if (current != null) {
+            try {
+                current.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun disconnect() {
         stopSamplingLoop()
         isConnected = false
         activeDebugPort = null
         latestGameFps = null
+        closeActiveClient()
     }
 
     private fun executeShellCommand(command: String): String? {
-        // TODO: Gửi `command` qua ADB shell stream đã mở tới 127.0.0.1:activeDebugPort và trả về stdout
-        // Khi chưa gắn thư viện ADB TCP/TLS thực tế, trả về null để app tự fallback về FpsSampler
-        return null
+        val client = activeClient ?: return null
+        if (!isConnected) return null
+        return try {
+            val result = runBlocking {
+                client.shell(command)
+            }
+            result.stdoutText
+        } catch (e: Exception) {
+            lastShellError = e.message
+            null
+        }
     }
 
     fun sampleSurfaceFlingerFps(
