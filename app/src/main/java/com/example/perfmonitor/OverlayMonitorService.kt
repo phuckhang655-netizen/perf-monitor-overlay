@@ -27,6 +27,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class OverlayMonitorService : Service() {
 
@@ -68,6 +69,14 @@ class OverlayMonitorService : Service() {
     private var lastRamTotalGb: Float = 0f
     private var lastTempC: Float? = null
 
+    private fun resolveActiveFps(fallbackFps: Int): Int {
+        val adbFps = AdbWirelessClient.latestGameFps
+        if (AdbWirelessClient.isConnected && adbFps != null && adbFps > 0f) {
+            return adbFps.roundToInt()
+        }
+        return fallbackFps
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             val intervalMs = MonitorPrefs.getPollIntervalMs(this@OverlayMonitorService)
@@ -79,8 +88,17 @@ class OverlayMonitorService : Service() {
             lastRamTotalGb = snap.ramTotalGb
             lastTempC = snap.cpuTempC
 
+            val effectiveFps = resolveActiveFps(currentFps)
+            currentFps = effectiveFps
+
+            val sourceLabel = if (AdbWirelessClient.isConnected && AdbWirelessClient.latestGameFps != null) {
+                "${snap.sourceSummary} + ADB SurfaceFlinger"
+            } else {
+                snap.sourceSummary
+            }
+
             updateHudViews(
-                fps = currentFps,
+                fps = effectiveFps,
                 cpu = lastCpu,
                 gpu = lastGpu,
                 ram = lastRam,
@@ -91,14 +109,14 @@ class OverlayMonitorService : Service() {
 
             val broadcast = Intent(ACTION_TELEMETRY_UPDATE).apply {
                 setPackage(packageName)
-                putExtra(EXTRA_FPS, currentFps)
+                putExtra(EXTRA_FPS, effectiveFps)
                 putExtra(EXTRA_CPU, lastCpu)
                 putExtra(EXTRA_GPU, lastGpu ?: -1)
                 putExtra(MainActivity.EXTRA_RAM, lastRam)
                 putExtra(MainActivity.EXTRA_RAM_USED_GB, lastRamUsedGb)
                 putExtra(MainActivity.EXTRA_RAM_TOTAL_GB, lastRamTotalGb)
                 putExtra(EXTRA_TEMP, lastTempC ?: -1f)
-                putExtra(EXTRA_SOURCE, snap.sourceSummary)
+                putExtra(EXTRA_SOURCE, sourceLabel)
             }
             sendBroadcast(broadcast)
 
@@ -120,12 +138,13 @@ class OverlayMonitorService : Service() {
         telemetryReader = HardwareTelemetryReader(this)
 
         fpsSampler = FpsSampler { sampledFps ->
-            currentFps = sampledFps
+            val effectiveFps = resolveActiveFps(sampledFps)
+            currentFps = effectiveFps
             val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
             val tvFps = overlayView?.findViewById<TextView>(R.id.tvHudFps)
             val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
             tvFps?.visibility = if (showFps || isCompact) View.VISIBLE else View.GONE
-            tvFps?.text = if (sampledFps > 0) "$sampledFps FPS" else "-- FPS"
+            tvFps?.text = if (effectiveFps > 0) "$effectiveFps FPS" else "-- FPS"
             refreshTopBarVisibility()
         }
 
@@ -425,6 +444,7 @@ class OverlayMonitorService : Service() {
         isOverlayRunning = false
         mainHandler.removeCallbacks(pollRunnable)
         fpsSampler.stop()
+        AdbWirelessClient.disconnect()
         overlayView?.let {
             try {
                 windowManager.removeView(it)
