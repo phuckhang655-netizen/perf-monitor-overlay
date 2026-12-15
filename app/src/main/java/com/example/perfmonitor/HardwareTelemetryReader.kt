@@ -47,7 +47,7 @@ class HardwareTelemetryReader(private val context: Context) {
         )
     }
 
-        fun scanReadableThermalZones(): String {
+    fun scanReadableThermalZones(): String {
         val items = mutableListOf<String>()
 
         for (i in 0..64) {
@@ -175,6 +175,11 @@ class HardwareTelemetryReader(private val context: Context) {
     }
 
     private fun readGpuUsagePercent(cpuPct: Int): Pair<Int?, String?> {
+        val gpuBusyPct = readSysfsGpuBusyPercent()
+        if (gpuBusyPct != null) {
+            return gpuBusyPct to "GPU:gpu_busy"
+        }
+
         val directPaths = listOf(
             "/sys/class/kgsl/kgsl-3d0/gpubusy",
             "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
@@ -239,6 +244,30 @@ class HardwareTelemetryReader(private val context: Context) {
         return est to "GPU:Est"
     }
 
+    private fun readSysfsGpuBusyPercent(): Int? {
+        val file = File("/sys/kernel/gpu/gpu_busy")
+        if (!file.exists() || !file.canRead()) return null
+        return try {
+            val cleaned = file.readText().replace("%", "").trim()
+            val value = cleaned.toFloatOrNull()?.toInt() ?: return null
+            value.coerceIn(0, 100)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readSysfsGpuTmuTempC(): Float? {
+        val file = File("/sys/kernel/gpu/gpu_tmu")
+        if (!file.exists() || !file.canRead()) return null
+        return try {
+            val raw = file.readText().trim().toFloatOrNull() ?: return null
+            val tempC = if (raw > 200f) raw / 1000f else raw
+            if (tempC in 15f..120f) tempC else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun readCpuTemperatureC(): Pair<Float?, String> {
         val batteryTempC = readBatteryTempC()
 
@@ -259,7 +288,7 @@ class HardwareTelemetryReader(private val context: Context) {
             }
         }
 
-                var bestNamedTemp: Float? = null
+        var bestNamedTemp: Float? = null
         var bestNamedLabel = ""
         var highestOtherTemp: Float? = null
         var highestOtherLabel = ""
@@ -311,12 +340,16 @@ class HardwareTelemetryReader(private val context: Context) {
             }
         }
 
-
         if (bestNamedTemp != null) {
             return bestNamedTemp to bestNamedLabel
         }
         if (highestOtherTemp != null) {
             return highestOtherTemp to highestOtherLabel
+        }
+
+        val gpuTmuTempC = readSysfsGpuTmuTempC()
+        if (gpuTmuTempC != null) {
+            return gpuTmuTempC to "Temp:GPU_TMU"
         }
 
         if (batteryTempC != null) {
