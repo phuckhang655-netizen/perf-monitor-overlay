@@ -68,6 +68,7 @@ class OverlayMonitorService : Service() {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
+            val intervalMs = MonitorPrefs.getPollIntervalMs(this@OverlayMonitorService)
             val snap = telemetryReader.readSnapshot()
             lastCpu = snap.cpuPercent
             lastGpu = snap.gpuPercent
@@ -99,7 +100,7 @@ class OverlayMonitorService : Service() {
             }
             sendBroadcast(broadcast)
 
-            mainHandler.postDelayed(this, 1000L)
+            mainHandler.postDelayed(this, intervalMs)
         }
     }
 
@@ -178,12 +179,10 @@ class OverlayMonitorService : Service() {
         val tvGpu = inflatedView.findViewById<TextView>(R.id.tvHudGpu)
         val tvTemp = inflatedView.findViewById<TextView>(R.id.tvHudTemp)
 
-        // Tách các view cũ khỏi parent XML để sắp lại bố cục gọn gàng
         listOf(tvFps, tvCpu, tvGpu, tvTemp).forEach { v ->
             (v?.parent as? ViewGroup)?.removeView(v)
         }
 
-        // Ẩn dòng chữ CPU/GPU cũ vì đã có vòng tròn % trực quan; giữ tvFps và tvTemp làm pill trên cùng
         tvCpu?.visibility = View.GONE
         tvGpu?.visibility = View.GONE
 
