@@ -8,11 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -44,10 +47,12 @@ class OverlayMonitorService : Service() {
     private var overlayView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
+    private var topPillBar: LinearLayout? = null
+    private var gaugesRow: LinearLayout? = null
     private var hudGaugeCpu: CircularPercentView? = null
     private var hudGaugeGpu: CircularPercentView? = null
     private var hudGaugeRam: CircularPercentView? = null
-    private var tvHudRam: TextView? = null
+    private var tvRamDetail: TextView? = null
 
     private lateinit var telemetryReader: HardwareTelemetryReader
     private lateinit var fpsSampler: FpsSampler
@@ -116,7 +121,8 @@ class OverlayMonitorService : Service() {
             val tvFps = overlayView?.findViewById<TextView>(R.id.tvHudFps)
             val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
             tvFps?.visibility = if (showFps) View.VISIBLE else View.GONE
-            tvFps?.text = if (sampledFps > 0) "FPS: $sampledFps" else "FPS: --"
+            tvFps?.text = if (sampledFps > 0) "$sampledFps FPS" else "-- FPS"
+            refreshTopBarVisibility()
         }
 
         attachOverlayWindow()
@@ -125,58 +131,134 @@ class OverlayMonitorService : Service() {
         mainHandler.post(pollRunnable)
     }
 
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Float): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value,
+            resources.displayMetrics
+        ).toInt()
     }
 
-    private fun enhanceOverlayWithRamAndGauges(rootView: View) {
-        val container = rootView as? ViewGroup ?: return
+    private fun cardBg(
+        fillColor: Int = Color.parseColor("#DC0B111C"),
+        strokeColor: Int = Color.parseColor("#26E2E8F0"),
+        radiusDp: Float = 14f,
+        strokeWidthDp: Float = 1f
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fillColor)
+            setStroke(dp(strokeWidthDp).coerceAtLeast(1), strokeColor)
+        }
+    }
 
-        val gaugesRow = LinearLayout(this).apply {
+    private fun stylePillBadge(tv: TextView?, textColorHex: String) {
+        tv ?: return
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        tv.setTypeface(tv.typeface, Typeface.BOLD)
+        tv.setTextColor(Color.parseColor(textColorHex))
+        tv.setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+        tv.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(999f).toFloat()
+            setColor(Color.parseColor("#1AFFFFFF"))
+        }
+        val lp = (tv.layoutParams as? ViewGroup.MarginLayoutParams) ?: LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(0, 0, dp(6f), 0)
+        tv.layoutParams = lp
+    }
+
+    private fun buildSleekHudLayout(inflatedView: View): View {
+        val tvFps = inflatedView.findViewById<TextView>(R.id.tvHudFps)
+        val tvCpu = inflatedView.findViewById<TextView>(R.id.tvHudCpu)
+        val tvGpu = inflatedView.findViewById<TextView>(R.id.tvHudGpu)
+        val tvTemp = inflatedView.findViewById<TextView>(R.id.tvHudTemp)
+
+        // Tách các view cũ khỏi parent XML để sắp lại bố cục gọn gàng
+        listOf(tvFps, tvCpu, tvGpu, tvTemp).forEach { v ->
+            (v?.parent as? ViewGroup)?.removeView(v)
+        }
+
+        // Ẩn dòng chữ CPU/GPU cũ vì đã có vòng tròn % trực quan; giữ tvFps và tvTemp làm pill trên cùng
+        tvCpu?.visibility = View.GONE
+        tvGpu?.visibility = View.GONE
+
+        stylePillBadge(tvFps, "#38BDF8")
+        stylePillBadge(tvTemp, "#FBBF24")
+
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (tvFps != null) topRow.addView(tvFps)
+        if (tvTemp != null) topRow.addView(tvTemp)
+
+        val gRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(6f), 0, 0)
         }
 
         val gCpu = CircularPercentView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                setMargins(dp(3), 0, dp(3), 0)
+            layoutParams = LinearLayout.LayoutParams(dp(46f), dp(46f)).apply {
+                setMargins(dp(3f), 0, dp(3f), 0)
             }
         }
         val gGpu = CircularPercentView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                setMargins(dp(3), 0, dp(3), 0)
+            layoutParams = LinearLayout.LayoutParams(dp(46f), dp(46f)).apply {
+                setMargins(dp(3f), 0, dp(3f), 0)
             }
         }
         val gRam = CircularPercentView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                setMargins(dp(3), 0, dp(3), 0)
+            layoutParams = LinearLayout.LayoutParams(dp(46f), dp(46f)).apply {
+                setMargins(dp(3f), 0, dp(3f), 0)
             }
         }
 
-        gaugesRow.addView(gCpu)
-        gaugesRow.addView(gGpu)
-        gaugesRow.addView(gRam)
+        gRow.addView(gCpu)
+        gRow.addView(gGpu)
+        gRow.addView(gRam)
 
-        val ramLabel = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#34D399"))
-            text = "RAM: --"
+        val ramSub = TextView(this).apply {
+            textSize = 10f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(3f), 0, 0)
         }
 
-        container.addView(gaugesRow)
-        container.addView(ramLabel)
+        rootCard.addView(topRow)
+        rootCard.addView(gRow)
+        rootCard.addView(ramSub)
 
+        topPillBar = topRow
+        gaugesRow = gRow
         hudGaugeCpu = gCpu
         hudGaugeGpu = gGpu
         hudGaugeRam = gRam
-        tvHudRam = ramLabel
+        tvRamDetail = ramSub
+
+        return rootCard
+    }
+
+    private fun refreshTopBarVisibility() {
+        val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
+        val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
+        topPillBar?.visibility = if (showFps || showTemp) View.VISIBLE else View.GONE
     }
 
     private fun attachOverlayWindow() {
-        val inflater = LayoutInflater.from(this)
-        val view = inflater.inflate(R.layout.overlay_hud, null)
-        enhanceOverlayWithRamAndGauges(view)
+        val rawInflated = LayoutInflater.from(this).inflate(R.layout.overlay_hud, null)
+        val view = buildSleekHudLayout(rawInflated)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -188,8 +270,8 @@ class OverlayMonitorService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 140
+            x = dp(12f)
+            y = dp(72f)
         }
 
         var initialX = 0
@@ -232,8 +314,6 @@ class OverlayMonitorService : Service() {
     ) {
         val view = overlayView ?: return
         val tvFps = view.findViewById<TextView>(R.id.tvHudFps)
-        val tvCpu = view.findViewById<TextView>(R.id.tvHudCpu)
-        val tvGpu = view.findViewById<TextView>(R.id.tvHudGpu)
         val tvTemp = view.findViewById<TextView>(R.id.tvHudTemp)
 
         val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
@@ -242,33 +322,32 @@ class OverlayMonitorService : Service() {
         val showRam = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_RAM, true)
         val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
 
-        tvFps.visibility = if (showFps) View.VISIBLE else View.GONE
-        tvCpu.visibility = if (showCpu) View.VISIBLE else View.GONE
-        tvGpu.visibility = if (showGpu) View.VISIBLE else View.GONE
-        tvTemp.visibility = if (showTemp) View.VISIBLE else View.GONE
-        tvHudRam?.visibility = if (showRam) View.VISIBLE else View.GONE
+        tvFps?.visibility = if (showFps) View.VISIBLE else View.GONE
+        tvTemp?.visibility = if (showTemp) View.VISIBLE else View.GONE
+        refreshTopBarVisibility()
 
         hudGaugeCpu?.visibility = if (showCpu) View.VISIBLE else View.GONE
         hudGaugeGpu?.visibility = if (showGpu) View.VISIBLE else View.GONE
         hudGaugeRam?.visibility = if (showRam) View.VISIBLE else View.GONE
+        gaugesRow?.visibility = if (showCpu || showGpu || showRam) View.VISIBLE else View.GONE
 
-        tvFps.text = if (fps > 0) "FPS: $fps" else "FPS: --"
-        tvCpu.text = "CPU: $cpu%"
-        tvGpu.text = if (gpu != null) "GPU: $gpu%" else "GPU: N/A"
-        tvHudRam?.text = if (ramTotalGb > 0f) {
-            "RAM: $ram% (${String.format("%.1f", ramUsedGb)}/${String.format("%.1f", ramTotalGb)}G)"
+        tvFps?.text = if (fps > 0) "$fps FPS" else "-- FPS"
+        tvTemp?.text = if (tempC != null) {
+            String.format("%.1f°C", tempC)
         } else {
-            "RAM: $ram%"
-        }
-        tvTemp.text = if (tempC != null) {
-            String.format("TEMP: %.1f°C", tempC)
-        } else {
-            "TEMP: N/A"
+            "--°C"
         }
 
         hudGaugeCpu?.setData(cpu, "#38BDF8", "CPU")
         hudGaugeGpu?.setData(gpu ?: 0, "#A78BFA", "GPU")
         hudGaugeRam?.setData(ram, "#34D399", "RAM")
+
+        if (showRam && ramTotalGb > 0f) {
+            tvRamDetail?.visibility = View.VISIBLE
+            tvRamDetail?.text = "RAM ${String.format("%.1f", ramUsedGb)}/${String.format("%.1f", ramTotalGb)} GB"
+        } else {
+            tvRamDetail?.visibility = View.GONE
+        }
     }
 
     private fun createNotificationChannel() {
@@ -303,10 +382,12 @@ class OverlayMonitorService : Service() {
             }
         }
         overlayView = null
+        topPillBar = null
+        gaugesRow = null
         hudGaugeCpu = null
         hudGaugeGpu = null
         hudGaugeRam = null
-        tvHudRam = null
+        tvRamDetail = null
         super.onDestroy()
     }
 
