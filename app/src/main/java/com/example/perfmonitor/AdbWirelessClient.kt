@@ -566,3 +566,26 @@ object AdbWirelessClient {
         selfPackageName: String,
         executeShell: (String) -> String?
     ): Float? {
+        if (!isConnected) return null
+        return try {
+            executeShell("dumpsys SurfaceFlinger --timestats -clear -enable") ?: run {
+                lastShellError = "Chưa có phản hồi shell ADB"
+                return null
+            }
+            Thread.sleep(450L)
+            val dump = executeShell("dumpsys SurfaceFlinger --timestats -dump") ?: run {
+                lastShellError = "Không đọc được dump SurfaceFlinger"
+                return null
+            }
+            val parsed = SurfaceFlingerFpsReader.parseAverageFps(dump, selfPackageName)
+            if (parsed != null && parsed > 0f) {
+                latestGameFps = parsed
+                lastShellError = null
+            }
+            parsed
+        } catch (e: Exception) {
+            lastShellError = e.message
+            null
+        }
+    }
+}
