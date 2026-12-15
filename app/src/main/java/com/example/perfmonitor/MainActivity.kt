@@ -323,6 +323,25 @@ class MainActivity : AppCompatActivity() {
         gaugeRam = ramView
         tvExtendedMetrics = extView
         tvThermalDump = dumpView
+        val swCompact = SwitchCompat(this).apply {
+            text = "Chế độ rút gọn Overlay"
+            textSize = 12f
+            setTextColor(Color.parseColor("#F8FAFC"))
+            isChecked = MonitorPrefs.isEnabled(this@MainActivity, MonitorPrefs.KEY_COMPACT_HUD, false)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = boxBg("#172238", "#38BDF8", 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnCheckedChangeListener { _, checked ->
+                MonitorPrefs.setEnabled(this@MainActivity, MonitorPrefs.KEY_COMPACT_HUD, checked)
+                renderMetrics()
+            }
+       }
+       panel.addView(swCompact)
     }
 
     private fun buildPollIntervalSection(): LinearLayout {
