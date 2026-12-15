@@ -11,7 +11,8 @@ object MonitorPrefs {
     const val KEY_RAM = "key_ram"
     const val KEY_TEMP = "key_temp"
     const val KEY_POLL_INTERVAL_MS = "key_poll_interval_ms"
-
+    const val KEY_COMPACT_HUD = "key_compact_hud"
+    
     const val DEFAULT_POLL_INTERVAL_MS = 1000L
 
     val POLL_INTERVAL_OPTIONS_MS: List<Long> = listOf(
