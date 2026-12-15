@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -25,6 +26,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import kotlin.math.abs
 
 class OverlayMonitorService : Service() {
 
@@ -275,24 +277,69 @@ class OverlayMonitorService : Service() {
             y = dp(72f)
         }
 
+        val doubleTapDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    val currentCompact = MonitorPrefs.isEnabled(
+                        this@OverlayMonitorService,
+                        MonitorPrefs.KEY_COMPACT_HUD,
+                        false
+                    )
+                    val nextCompact = !currentCompact
+                    MonitorPrefs.setEnabled(
+                        this@OverlayMonitorService,
+                        MonitorPrefs.KEY_COMPACT_HUD,
+                        nextCompact
+                    )
+                    updateHudViews(
+                        fps = currentFps,
+                        cpu = lastCpu,
+                        gpu = lastGpu,
+                        ram = lastRam,
+                        ramUsedGb = lastRamUsedGb,
+                        ramTotalGb = lastRamTotalGb,
+                        tempC = lastTempC
+                    )
+                    return true
+                }
+            }
+        )
+
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
+        var isDragging = false
+        val touchSlop = dp(8f)
 
         view.setOnTouchListener { _, event ->
+            doubleTapDetector.onTouchEvent(event)
+
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
+                    isDragging = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(view, params)
+                    val dx = (event.rawX - initialTouchX).toInt()
+                    val dy = (event.rawY - initialTouchY).toInt()
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        params.x = initialX + dx
+                        params.y = initialY + dy
+                        windowManager.updateViewLayout(view, params)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
                     true
                 }
                 else -> false
