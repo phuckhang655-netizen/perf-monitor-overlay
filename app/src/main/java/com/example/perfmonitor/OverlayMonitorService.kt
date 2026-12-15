@@ -119,9 +119,10 @@ class OverlayMonitorService : Service() {
 
         fpsSampler = FpsSampler { sampledFps ->
             currentFps = sampledFps
+            val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
             val tvFps = overlayView?.findViewById<TextView>(R.id.tvHudFps)
             val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
-            tvFps?.visibility = if (showFps) View.VISIBLE else View.GONE
+            tvFps?.visibility = if (showFps || isCompact) View.VISIBLE else View.GONE
             tvFps?.text = if (sampledFps > 0) "$sampledFps FPS" else "-- FPS"
             refreshTopBarVisibility()
         }
@@ -250,9 +251,10 @@ class OverlayMonitorService : Service() {
     }
 
     private fun refreshTopBarVisibility() {
+        val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
         val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
         val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
-        topPillBar?.visibility = if (showFps || showTemp) View.VISIBLE else View.GONE
+        topPillBar?.visibility = if (isCompact || showFps || showTemp) View.VISIBLE else View.GONE
     }
 
     private fun attachOverlayWindow() {
@@ -312,6 +314,7 @@ class OverlayMonitorService : Service() {
         tempC: Float?
     ) {
         val view = overlayView ?: return
+        val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
         val tvFps = view.findViewById<TextView>(R.id.tvHudFps)
         val tvTemp = view.findViewById<TextView>(R.id.tvHudTemp)
 
@@ -321,14 +324,15 @@ class OverlayMonitorService : Service() {
         val showRam = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_RAM, true)
         val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
 
-        tvFps?.visibility = if (showFps) View.VISIBLE else View.GONE
+        tvFps?.visibility = if (showFps || (isCompact && !showTemp)) View.VISIBLE else View.GONE
         tvTemp?.visibility = if (showTemp) View.VISIBLE else View.GONE
         refreshTopBarVisibility()
 
-        hudGaugeCpu?.visibility = if (showCpu) View.VISIBLE else View.GONE
-        hudGaugeGpu?.visibility = if (showGpu) View.VISIBLE else View.GONE
-        hudGaugeRam?.visibility = if (showRam) View.VISIBLE else View.GONE
-        gaugesRow?.visibility = if (showCpu || showGpu || showRam) View.VISIBLE else View.GONE
+        val showGauges = !isCompact
+        hudGaugeCpu?.visibility = if (showGauges && showCpu) View.VISIBLE else View.GONE
+        hudGaugeGpu?.visibility = if (showGauges && showGpu) View.VISIBLE else View.GONE
+        hudGaugeRam?.visibility = if (showGauges && showRam) View.VISIBLE else View.GONE
+        gaugesRow?.visibility = if (showGauges && (showCpu || showGpu || showRam)) View.VISIBLE else View.GONE
 
         tvFps?.text = if (fps > 0) "$fps FPS" else "-- FPS"
         tvTemp?.text = if (tempC != null) {
@@ -341,7 +345,7 @@ class OverlayMonitorService : Service() {
         hudGaugeGpu?.setData(gpu ?: 0, "#A78BFA", "GPU")
         hudGaugeRam?.setData(ram, "#34D399", "RAM")
 
-        if (showRam && ramTotalGb > 0f) {
+        if (!isCompact && showRam && ramTotalGb > 0f) {
             tvRamDetail?.visibility = View.VISIBLE
             tvRamDetail?.text = "RAM ${String.format("%.1f", ramUsedGb)}/${String.format("%.1f", ramTotalGb)} GB"
         } else {
