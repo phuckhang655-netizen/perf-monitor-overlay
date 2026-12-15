@@ -13,6 +13,9 @@ import kotlin.math.roundToInt
 data class TelemetrySnapshot(
     val cpuPercent: Int,
     val gpuPercent: Int?,
+    val ramPercent: Int,
+    val ramUsedGb: Float,
+    val ramTotalGb: Float,
     val cpuTempC: Float?,
     val sourceSummary: String,
     val readableZones: String
@@ -33,6 +36,9 @@ class HardwareTelemetryReader(private val context: Context) {
         val (gpuPct, gpuSrc) = readGpuUsagePercent(cpuPct)
         if (gpuSrc != null) sources.add(gpuSrc)
 
+        val (ramPct, ramUsedGb, ramTotalGb) = readMemoryInfo()
+        sources.add("RAM:${ramPct}%")
+
         val (tempC, tempSrc) = readCpuTemperatureC()
         sources.add(tempSrc)
 
@@ -41,6 +47,9 @@ class HardwareTelemetryReader(private val context: Context) {
         return TelemetrySnapshot(
             cpuPercent = cpuPct,
             gpuPercent = gpuPct,
+            ramPercent = ramPct,
+            ramUsedGb = ramUsedGb,
+            ramTotalGb = ramTotalGb,
             cpuTempC = tempC,
             sourceSummary = sources.joinToString(" • "),
             readableZones = zonesText
@@ -363,5 +372,25 @@ class HardwareTelemetryReader(private val context: Context) {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val tenthsC = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
         return if (tenthsC > 0) tenthsC / 10f else null
+    }
+
+    private fun readMemoryInfo(): Triple<Int, Float, Float> {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+
+        val totalBytes = info.totalMem.takeIf { it > 0L } ?: 1L
+        val availBytes = info.availMem.coerceIn(0L, totalBytes)
+        val usedBytes = totalBytes - availBytes
+
+        val pct = ((usedBytes.toDouble() / totalBytes.toDouble()) * 100.0)
+            .roundToInt()
+            .coerceIn(0, 100)
+
+        val gbDivisor = 1024.0 * 1024.0 * 1024.0
+        val usedGb = (usedBytes / gbDivisor).toFloat()
+        val totalGb = (totalBytes / gbDivisor).toFloat()
+
+        return Triple(pct, usedGb, totalGb)
     }
 }
