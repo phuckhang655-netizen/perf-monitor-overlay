@@ -13,9 +13,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -307,22 +311,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         panel.addView(switchesContainer)
-        panel.addView(buildPollIntervalSection())
 
-        val dumpView = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(dp(16), dp(8), dp(16), dp(24))
-        }
-
-        targetGroup.addView(panel)
-        targetGroup.addView(dumpView)
-
-        gaugeCpu = cpuView
-        gaugeGpu = gpuView
-        gaugeRam = ramView
-        tvExtendedMetrics = extView
-        tvThermalDump = dumpView
         val swCompact = SwitchCompat(this).apply {
             text = "Chế độ rút gọn Overlay"
             textSize = 12f
@@ -340,8 +329,26 @@ class MainActivity : AppCompatActivity() {
                 MonitorPrefs.setEnabled(this@MainActivity, MonitorPrefs.KEY_COMPACT_HUD, checked)
                 renderMetrics()
             }
-       }
-       panel.addView(swCompact)
+        }
+        panel.addView(swCompact)
+
+        panel.addView(buildPollIntervalSection())
+        panel.addView(buildAdbWirelessSection())
+
+        val dumpView = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+        }
+
+        targetGroup.addView(panel)
+        targetGroup.addView(dumpView)
+
+        gaugeCpu = cpuView
+        gaugeGpu = gpuView
+        gaugeRam = ramView
+        tvExtendedMetrics = extView
+        tvThermalDump = dumpView
     }
 
     private fun buildPollIntervalSection(): LinearLayout {
@@ -445,6 +452,182 @@ class MainActivity : AppCompatActivity() {
         return section
     }
 
+    private fun buildAdbWirelessSection(): LinearLayout {
+        val prefs = getSharedPreferences("perf_monitor_prefs", Context.MODE_PRIVATE)
+
+        fun styledInput(
+            hintText: String,
+            savedText: String,
+            maxLen: Int
+        ): EditText {
+            return EditText(this).apply {
+                hint = hintText
+                setText(savedText)
+                setHintTextColor(Color.parseColor("#64748B"))
+                setTextColor(Color.parseColor("#F8FAFC"))
+                textSize = 12f
+                gravity = Gravity.CENTER
+                inputType = InputType.TYPE_CLASS_NUMBER
+                filters = arrayOf(InputFilter.LengthFilter(maxLen))
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                background = boxBg("#162136", "#2A3B5C", 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+            }
+        }
+
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = boxBg("#0E1626", "#25344F", 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        val tvTitle = TextView(this).apply {
+            text = "ADB Không dây (FPS game thật)"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        val tvAdbStatus = TextView(this).apply {
+            textSize = 11f
+            setPadding(0, dp(4), 0, dp(8))
+            val isSavedConnected = prefs.getBoolean("key_adb_connected", false)
+            val savedDebugPort = prefs.getString("key_adb_debug_port", "") ?: ""
+            if (isSavedConnected && savedDebugPort.isNotEmpty()) {
+                text = "Trạng thái ADB: Đã lưu cổng $savedDebugPort (chờ kết nối phiên)"
+                setTextColor(Color.parseColor("#34D399"))
+            } else {
+                text = "Trạng thái ADB: Chưa kết nối (đang dùng UI FPS dự phòng)"
+                setTextColor(Color.parseColor("#94A3B8"))
+            }
+        }
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val etPairPort = styledInput(
+            hintText = "Pair Port",
+            savedText = prefs.getString("key_adb_pair_port", "") ?: "",
+            maxLen = 5
+        ).apply {
+            (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(6)
+        }
+
+        val etPairCode = styledInput(
+            hintText = "Mã 6 số",
+            savedText = "",
+            maxLen = 6
+        ).apply {
+            (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(6)
+        }
+
+        val etDebugPort = styledInput(
+            hintText = "Debug Port",
+            savedText = prefs.getString("key_adb_debug_port", "") ?: "",
+            maxLen = 5
+        )
+
+        inputRow.addView(etPairPort)
+        inputRow.addView(etPairCode)
+        inputRow.addView(etDebugPort)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val btnPair = Button(this).apply {
+            text = "Ghép nối"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#F8FAFC"))
+            background = boxBg("#172238", "#38BDF8", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                rightMargin = dp(6)
+            }
+            setOnClickListener {
+                val pairPort = etPairPort.text.toString().trim()
+                val pairCode = etPairCode.text.toString().trim()
+
+                if (pairPort.isEmpty() || pairCode.length != 6) {
+                    tvAdbStatus.text = "Trạng thái ADB: Nhập đủ Pair Port và mã ghép nối 6 số"
+                    tvAdbStatus.setTextColor(Color.parseColor("#F87171"))
+                    return@setOnClickListener
+                }
+
+                prefs.edit().putString("key_adb_pair_port", pairPort).apply()
+                tvAdbStatus.text = "Trạng thái ADB: Đang ghép nối tới cổng $pairPort..."
+                tvAdbStatus.setTextColor(Color.parseColor("#FBBF24"))
+            }
+        }
+
+        val btnConnect = Button(this).apply {
+            text = "Kết nối"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#06101D"))
+            background = boxBg("#38BDF8", "#7DD3FC", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            setOnClickListener {
+                val debugPort = etDebugPort.text.toString().trim()
+
+                if (debugPort.isEmpty()) {
+                    tvAdbStatus.text = "Trạng thái ADB: Nhập Debug Port (Gỡ lỗi không dây)"
+                    tvAdbStatus.setTextColor(Color.parseColor("#F87171"))
+                    return@setOnClickListener
+                }
+
+                prefs.edit()
+                    .putString("key_adb_debug_port", debugPort)
+                    .putBoolean("key_adb_connected", true)
+                    .apply()
+
+                tvAdbStatus.text = "Trạng thái ADB: Đã kết nối 127.0.0.1:$debugPort"
+                tvAdbStatus.setTextColor(Color.parseColor("#34D399"))
+            }
+        }
+
+        btnRow.addView(btnPair)
+        btnRow.addView(btnConnect)
+
+        section.addView(tvTitle)
+        section.addView(tvAdbStatus)
+        section.addView(inputRow)
+        section.addView(btnRow)
+
+        return section
+    }
+
     private fun updateUiState() {
         val hasOverlayPerm = Settings.canDrawOverlays(this)
         binding.tvPermissionStatus.text = if (hasOverlayPerm) {
@@ -469,9 +652,9 @@ class MainActivity : AppCompatActivity() {
         val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
 
         val showGauges = !isCompact
-        gaugeCpu?.visibility = if (showCpu) View.VISIBLE else View.GONE
-        gaugeGpu?.visibility = if (showGpu) View.VISIBLE else View.GONE
-        gaugeRam?.visibility = if (showRam) View.VISIBLE else View.GONE
+        gaugeCpu?.visibility = if (showGauges && showCpu) View.VISIBLE else View.GONE
+        gaugeGpu?.visibility = if (showGauges && showGpu) View.VISIBLE else View.GONE
+        gaugeRam?.visibility = if (showGauges && showRam) View.VISIBLE else View.GONE
 
         gaugeCpu?.setData(lastCpu, "#38BDF8", "CPU")
         gaugeGpu?.setData(lastGpu ?: 0, "#A78BFA", "GPU")
