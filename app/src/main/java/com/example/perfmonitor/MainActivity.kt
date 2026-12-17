@@ -43,14 +43,13 @@ class MainActivity : AppCompatActivity() {
 
     private var tvShizukuStatus: TextView? = null
     private var btnToggleShizukuSampling: Button? = null
-
     private var gaugeCpu: CircularPercentView? = null
     private var gaugeGpu: CircularPercentView? = null
     private var gaugeRam: CircularPercentView? = null
     private var tvExtendedMetrics: TextView? = null
     private var tvThermalDump: TextView? = null
-    private var isShowingSfDump = false
 
+    private var isShowingSfDump = false
     private var localFps = 0
     private var lastCpu = 0
     private var lastGpu: Int? = null
@@ -68,7 +67,6 @@ class MainActivity : AppCompatActivity() {
                 lastCpu = intent.getIntExtra(OverlayMonitorService.EXTRA_CPU, lastCpu)
                 val g = intent.getIntExtra(OverlayMonitorService.EXTRA_GPU, -1)
                 lastGpu = if (g >= 0) g else null
-
                 val r = intent.getIntExtra(EXTRA_RAM, -1)
                 if (r >= 0) {
                     lastRam = r
@@ -80,7 +78,6 @@ class MainActivity : AppCompatActivity() {
                     lastRamUsedGb = snap.ramUsedGb
                     lastRamTotalGb = snap.ramTotalGb
                 }
-
                 val t = intent.getFloatExtra(OverlayMonitorService.EXTRA_TEMP, -1f)
                 lastTemp = if (t > 0f) t else null
                 lastSource = intent.getStringExtra(OverlayMonitorService.EXTRA_SOURCE) ?: lastSource
@@ -101,7 +98,6 @@ class MainActivity : AppCompatActivity() {
             if (shizukuFps != null && shizukuFps > 0f) {
                 localFps = shizukuFps.toInt()
             }
-
             if (!OverlayMonitorService.isOverlayRunning) {
                 val snap = telemetryReader.readSnapshot()
                 lastCpu = snap.cpuPercent
@@ -122,11 +118,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ShizukuShellBridge.registerListeners()
-
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        attachGaugesAndToggles()
 
+        attachGaugesAndToggles()
         telemetryReader = HardwareTelemetryReader(this)
         val initialSnap = telemetryReader.readSnapshot()
         lastCpu = initialSnap.cpuPercent
@@ -164,7 +159,6 @@ class MainActivity : AppCompatActivity() {
                 startActivity(intent)
                 return@setOnClickListener
             }
-
             val serviceIntent = Intent(this, OverlayMonitorService::class.java)
             if (OverlayMonitorService.isOverlayRunning) {
                 stopService(serviceIntent)
@@ -209,6 +203,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         uiHandler.removeCallbacksAndMessages(null)
+        if (!OverlayMonitorService.isOverlayRunning) {
+            ShizukuShellBridge.runInBackground {
+                ShizukuShellBridge.stopDaemon()
+            }
+        }
         ShizukuShellBridge.unregisterListeners()
         super.onDestroy()
     }
@@ -312,7 +311,6 @@ class MainActivity : AppCompatActivity() {
                     if (rowIdx > 0) topMargin = dp(6)
                 }
             }
-
             rowItems.forEachIndexed { colIdx, (title, prefKey) ->
                 val sw = SwitchCompat(this).apply {
                     text = title
@@ -335,10 +333,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 row.addView(sw)
             }
-
             switchesContainer.addView(row)
         }
-
         panel.addView(switchesContainer)
 
         val swCompact = SwitchCompat(this).apply {
@@ -360,7 +356,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         panel.addView(swCompact)
-
         panel.addView(buildPollIntervalSection())
         panel.addView(buildShizukuSection())
 
@@ -440,7 +435,6 @@ class MainActivity : AppCompatActivity() {
         section.addView(header)
 
         val buttons = mutableMapOf<Long, TextView>()
-
         fun refreshSelection(selectedMs: Long) {
             tvCurrent.text = "${selectedMs} ms"
             buttons.forEach { (ms, btn) ->
@@ -468,7 +462,6 @@ class MainActivity : AppCompatActivity() {
                     topMargin = dp(if (rowIdx == 0) 8 else 6)
                 }
             }
-
             chunk.forEachIndexed { colIdx, ms ->
                 val btn = TextView(this).apply {
                     text = "${ms}ms"
@@ -486,6 +479,9 @@ class MainActivity : AppCompatActivity() {
                         MonitorPrefs.setPollIntervalMs(this@MainActivity, ms)
                         refreshSelection(ms)
                         if (ShizukuShellBridge.hasPermission()) {
+                            ShizukuShellBridge.runInBackground {
+                                ShizukuShellBridge.deployAndStartDaemon(this@MainActivity, ms)
+                            }
                             ShizukuShellBridge.startSamplingLoop(
                                 selfPackageName = packageName,
                                 periodMs = ms
@@ -504,7 +500,6 @@ class MainActivity : AppCompatActivity() {
                 buttons[ms] = btn
                 row.addView(btn)
             }
-
             section.addView(row)
         }
 
@@ -526,7 +521,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val tvTitle = TextView(this).apply {
-            text = "Shizuku Shell (FPS SurfaceFlinger)"
+            text = "Shizuku + Daemon FPS"
             setTextColor(Color.parseColor("#F8FAFC"))
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
@@ -638,17 +633,18 @@ class MainActivity : AppCompatActivity() {
 
         btnRow.addView(btnRequestPerm)
         btnRow.addView(btnToggleLoop)
-
         section.addView(tvTitle)
         section.addView(tvStatus)
         section.addView(btnRow)
         section.addView(btnRunCmd)
-
         return section
     }
 
     private fun startShizukuFpsLoop() {
         val intervalMs = MonitorPrefs.getPollIntervalMs(this)
+        ShizukuShellBridge.runInBackground {
+            ShizukuShellBridge.deployAndStartDaemon(this@MainActivity, intervalMs)
+        }
         ShizukuShellBridge.startSamplingLoop(
             selfPackageName = packageName,
             periodMs = intervalMs
@@ -668,6 +664,7 @@ class MainActivity : AppCompatActivity() {
         val granted = ShizukuShellBridge.hasPermission()
         val fps = ShizukuShellBridge.latestGameFps
         val err = ShizukuShellBridge.lastShellError
+        val daemonTag = if (ShizukuShellBridge.isDaemonRunning) "Daemon" else "Fallback"
 
         when {
             !ready -> {
@@ -684,11 +681,11 @@ class MainActivity : AppCompatActivity() {
             }
             fps != null && fps > 0f -> {
                 val formatted = String.format(Locale.US, "%.1f", fps)
-                tvStatus.text = "Trạng thái Shizuku: Sẵn sàng • SurfaceFlinger $formatted FPS"
+                tvStatus.text = "Trạng thái Shizuku: $daemonTag • $formatted FPS"
                 tvStatus.setTextColor(Color.parseColor("#34D399"))
             }
             else -> {
-                tvStatus.text = "Trạng thái Shizuku: Đã cấp quyền • đang lấy mẫu SurfaceFlinger..."
+                tvStatus.text = "Trạng thái Shizuku: Đã cấp quyền ($daemonTag) • đang lấy mẫu..."
                 tvStatus.setTextColor(Color.parseColor("#38BDF8"))
             }
         }
@@ -707,13 +704,11 @@ class MainActivity : AppCompatActivity() {
         } else {
             "Trạng thái quyền Overlay: Chưa cấp quyền"
         }
-
         binding.btnToggleOverlay.text = if (OverlayMonitorService.isOverlayRunning) {
             "Tắt Overlay"
         } else {
             "Bật Overlay"
         }
-
         refreshShizukuStatus()
     }
 
@@ -764,14 +759,12 @@ class MainActivity : AppCompatActivity() {
         } else {
             parts.joinToString(" | ")
         }
-
         binding.tvLiveMetrics.text = summaryLine
         tvExtendedMetrics?.text = summaryLine
 
         if (lastSource.isNotEmpty()) {
             binding.tvSensorSource.text = "Nguồn dữ liệu: $lastSource"
         }
-
         if (!isShowingSfDump && lastZones.isNotEmpty()) {
             tvThermalDump?.text = lastZones
         }
