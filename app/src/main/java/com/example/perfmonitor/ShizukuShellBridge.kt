@@ -42,9 +42,19 @@ object ShizukuShellBridge {
     @Volatile
     private var lastPkgCheckMs: Long = 0L
 
+    @Volatile
+    private var cachedTargetLayer: String? = null
+
+    @Volatile
+    private var cachedLayerForPkg: String? = null
+
+    @Volatile
+    private var lastLayerCheckMs: Long = 0L
+
     private val fpsEngine = FpsMonitorEngine(
         runShell = { cmd -> executeShellCommand(cmd).orEmpty() },
         getForegroundPackage = { resolveForegroundPackage() },
+        getTargetLayer = { pkg -> resolveTargetLayer(pkg) },
         cacheTtlMs = 450L,
         commandTimeoutMs = 1200L,
         vsyncBudgetMs = 16.67
@@ -57,6 +67,8 @@ object ShizukuShellBridge {
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         stopSamplingLoop()
         fpsEngine.reset()
+        cachedTargetLayer = null
+        cachedLayerForPkg = null
         lastShellError = "Dịch vụ Shizuku đã dừng"
     }
 
@@ -212,6 +224,40 @@ object ShizukuShellBridge {
             lastPkgCheckMs = now
         }
         return detected
+    }
+
+    private fun resolveTargetLayer(pkg: String): String? {
+        val now = System.currentTimeMillis()
+        val cached = cachedTargetLayer
+        if (cached != null && cachedLayerForPkg == pkg && (now - lastLayerCheckMs) < 1200L) {
+            return cached
+        }
+
+        val listOut = executeShellCommand("dumpsys SurfaceFlinger --list") ?: return cached
+        val layers = listOut.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (layers.isEmpty()) return cached
+
+        val matchedPkg = layers.lastOrNull { line ->
+            line.contains(pkg, ignoreCase = true) && !line.contains("perfmonitor", ignoreCase = true)
+        }
+        val selected = matchedPkg ?: layers.lastOrNull { line ->
+            !line.contains("StatusBar", ignoreCase = true) &&
+                !line.contains("NavigationBar", ignoreCase = true) &&
+                !line.contains("perfmonitor", ignoreCase = true) &&
+                (line.contains("BLAST", ignoreCase = true) ||
+                    line.contains("SurfaceView", ignoreCase = true) ||
+                    line.contains("/", ignoreCase = true))
+        }
+
+        if (selected != null) {
+            cachedTargetLayer = selected
+            cachedLayerForPkg = pkg
+            lastLayerCheckMs = now
+        }
+        return selected ?: cached
     }
 
     fun startSamplingLoop(
