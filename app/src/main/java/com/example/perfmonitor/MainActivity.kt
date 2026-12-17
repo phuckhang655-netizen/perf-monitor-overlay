@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_RAM = "extra_ram"
         const val EXTRA_RAM_USED_GB = "extra_ram_used_gb"
         const val EXTRA_RAM_TOTAL_GB = "extra_ram_total_gb"
+        private const val DEBUG_SHELL_COMMAND = "dumpsys SurfaceFlinger --timestats -dump"
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -584,12 +585,39 @@ class MainActivity : AppCompatActivity() {
         }
         btnToggleShizukuSampling = btnToggleLoop
 
+        val btnRunCmd = Button(this).apply {
+            text = "Chạy lệnh SF"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = boxBg("#172238", "#475569", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener {
+                tvThermalDump?.text = "Đang chạy lệnh: $DEBUG_SHELL_COMMAND ..."
+                ShizukuShellBridge.runInBackground {
+                    val output = ShizukuShellBridge.runDebugCommand(
+                        command = DEBUG_SHELL_COMMAND,
+                        maxLines = 25
+                    )
+                    runOnUiThread {
+                        tvThermalDump?.text = output
+                    }
+                }
+            }
+        }
+
         btnRow.addView(btnRequestPerm)
         btnRow.addView(btnToggleLoop)
 
         section.addView(tvTitle)
         section.addView(tvStatus)
         section.addView(btnRow)
+        section.addView(btnRunCmd)
 
         return section
     }
