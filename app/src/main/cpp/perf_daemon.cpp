@@ -9,7 +9,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <ctime>
 #include <unistd.h>
+
+#include "fps_parse.h"
 
 namespace {
 
@@ -33,130 +36,126 @@ std::string run_cmd(const std::string& cmd) {
     return result;
 }
 
-std::string trim(const std::string& s) {
-    size_t start = s.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return "";
-    size_t end = s.find_last_not_of(" \t\r\n");
-    return s.substr(start, end - start + 1);
-}
+using fpsparse::FpsResult;
+using fpsparse::trim;
 
-std::string extract_clean_layer(const std::string& raw) {
-    std::string t = trim(raw);
-    const std::string prefix = "RequestedLayerState{";
-    if (t.rfind(prefix, 0) == 0 && !t.empty() && t.back() == '}') {
-        t = t.substr(prefix.size(), t.size() - prefix.size() - 1);
-    }
-    size_t hash_pos = t.rfind('#');
-    if (hash_pos != std::string::npos && hash_pos > 0) {
-        t = t.substr(0, hash_pos);
-    }
-    return trim(t);
+long long mono_now_ns() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);   // same clock SurfaceFlinger uses for present times
+    return static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
 
 std::string find_foreground_pkg() {
-    std::string out = run_cmd("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'");
-    std::istringstream iss(out);
-    std::string line;
-    std::string last_pkg;
-    while (std::getline(iss, line)) {
-        size_t slash = line.find('/');
-        if (slash == std::string::npos) continue;
-        size_t start = line.rfind(' ', slash);
-        std::string token = (start == std::string::npos)
-            ? line.substr(0, slash)
-            : line.substr(start + 1, slash - start - 1);
-        if (token.find('.') != std::string::npos &&
-            token.find("perfmonitor") == std::string::npos &&
-            token != "com.android.systemui") {
-            last_pkg = token;
-        }
-    }
-    return last_pkg;
-}
-
-std::string resolve_layer(const std::string& pkg) {
-    std::string list_out = run_cmd("dumpsys SurfaceFlinger --list");
-    std::istringstream iss(list_out);
-    std::string raw_line;
-    std::vector<std::string> layers;
-    while (std::getline(iss, raw_line)) {
-        std::string name = extract_clean_layer(raw_line);
-        if (name.empty()) continue;
-        if (name.find("ActivityRecordInputSink") != std::string::npos ||
-            name.find("transition-leash") != std::string::npos ||
-            name.find("animation-leash") != std::string::npos ||
-            name.find("StatusBar") != std::string::npos ||
-            name.find("NavigationBar") != std::string::npos ||
-            name.find("InputMethod") != std::string::npos ||
-            name.find("perfmonitor") != std::string::npos) {
-            continue;
-        }
-        layers.push_back(name);
-    }
-
-    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
-        if (!pkg.empty() && it->find(pkg) != std::string::npos &&
-            (it->find("SurfaceView") != std::string::npos || it->find("BLAST") != std::string::npos)) {
-            return *it;
-        }
-    }
-    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
-        if (!pkg.empty() && it->find(pkg) != std::string::npos) {
-            return *it;
-        }
-    }
-    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
-        if (it->find('/') != std::string::npos) {
-            return *it;
-        }
-    }
-    return "";
-}
-
-double compute_fps_from_latency(const std::string& lat_out) {
-    std::istringstream iss(lat_out);
-    std::string line;
-    std::vector<long long> timestamps_ns;
-    bool skipped_header = false;
-
-    while (std::getline(iss, line)) {
-        std::string t = trim(line);
-        if (t.empty()) continue;
-        if (!skipped_header) {
-            skipped_header = true;
-            continue;
-        }
-        std::istringstream lss(t);
-        long long desired = 0, actual = 0, flip = 0;
-        if (lss >> desired >> actual >> flip) {
-            long long ts = (actual > 0) ? actual : desired;
-            if (ts > 0) {
-                timestamps_ns.push_back(ts);
+    auto pick = [](const std::string& out) {
+        std::istringstream iss(out);
+        std::string line, last_pkg;
+        while (std::getline(iss, line)) {
+            size_t slash = line.find('/');
+            if (slash == std::string::npos) continue;
+            size_t start = line.find_last_of(" {", slash);
+            std::string token = (start == std::string::npos)
+                ? line.substr(0, slash)
+                : line.substr(start + 1, slash - start - 1);
+            if (token.find('.') != std::string::npos &&
+                token.find("perfmonitor") == std::string::npos &&
+                token != "com.android.systemui") {
+                last_pkg = token;
             }
         }
+        return last_pkg;
+    };
+    std::string pkg = pick(run_cmd("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'"));
+    if (pkg.empty()) {
+        // Newer Android builds: ask the activity manager instead.
+        pkg = pick(run_cmd("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'"));
     }
-
-    if (timestamps_ns.size() < 2) return -1.0;
-
-    size_t start_idx = (timestamps_ns.size() > 60) ? (timestamps_ns.size() - 60) : 0;
-    long long span_ns = timestamps_ns.back() - timestamps_ns[start_idx];
-    size_t intervals = (timestamps_ns.size() - 1) - start_idx;
-    if (span_ns <= 0 || intervals == 0) return -1.0;
-
-    return (static_cast<double>(intervals) * 1e9) / static_cast<double>(span_ns);
+    return pkg;
 }
 
-void write_state(const std::string& pkg, const std::string& layer, double fps) {
+bool is_ignored_layer(const std::string& name) {
+    static const char* kIgnore[] = {
+        "ActivityRecordInputSink", "transition-leash", "animation-leash", "StatusBar",
+        "NavigationBar", "InputMethod", "perfmonitor", "WallpaperWindowToken",
+        "Wallpaper", "Dim Layer", "ScreenDecor", "Bounds for", "Background for",
+    };
+    for (const char* k : kIgnore) {
+        if (name.find(k) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// All layers that belong to `pkg`, game surfaces (SurfaceView / BLAST) first.
+std::vector<std::string> list_candidate_layers(const std::string& pkg) {
+    std::istringstream iss(run_cmd("dumpsys SurfaceFlinger --list"));
+    std::string raw_line;
+    std::vector<std::string> surf, other;
+    while (std::getline(iss, raw_line)) {
+        std::string name = fpsparse::extract_layer_exact(raw_line);
+        if (name.empty() || is_ignored_layer(name)) continue;
+        if (pkg.empty() || name.find(pkg) == std::string::npos) continue;
+        bool is_surface = name.find("SurfaceView") != std::string::npos ||
+                          name.find("BLAST") != std::string::npos;
+        (is_surface ? surf : other).push_back(name);
+    }
+    std::vector<std::string> out;
+    for (auto it = surf.rbegin(); it != surf.rend(); ++it) out.push_back(*it);
+    for (auto it = other.rbegin(); it != other.rend(); ++it) out.push_back(*it);
+    if (out.size() > 6) out.resize(6);
+    return out;
+}
+
+// Runs `--latency` for one layer; if the exact name (with #id) yields nothing, retries without the id.
+FpsResult sample_layer(const std::string& layer) {
+    auto run = [](const std::string& name) {
+        std::string out = run_cmd("dumpsys SurfaceFlinger --latency " + fpsparse::shell_quote(name));
+        return fpsparse::compute_fps(fpsparse::parse_latency(out), mono_now_ns());
+    };
+    FpsResult r = run(layer);
+    if (r.fps < 0) {
+        std::string bare = fpsparse::strip_layer_id(layer);
+        if (bare != layer) {
+            FpsResult r2 = run(bare);
+            if (r2.fps >= 0) return r2;
+        }
+    }
+    return r;
+}
+
+// Picks the layer that is actually presenting frames right now (highest fresh FPS).
+std::string choose_layer(const std::vector<std::string>& cands, FpsResult* best_out) {
+    std::string best;
+    FpsResult best_r;
+    for (const auto& c : cands) {
+        FpsResult r = sample_layer(c);
+        if (r.fps > best_r.fps || (best.empty() && r.fps >= 0)) {
+            best = c;
+            best_r = r;
+        }
+    }
+    if (best_out) *best_out = best_r;
+    return best;
+}
+
+void write_state(const std::string& pkg, const std::string& layer, const FpsResult& r,
+                 int period_ms, const char* status) {
     long long now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()
     ).count();
 
-    std::ofstream ofs(kStateFile, std::ios::trunc);
-    if (!ofs.is_open()) return;
-    ofs << "ts_ms=" << now_ms << "\n";
-    ofs << "pkg=" << pkg << "\n";
-    ofs << "layer=" << layer << "\n";
-    ofs << "fps=" << fps << "\n";
+    // Write to a temp file and rename so the app never reads a half-written state.
+    std::string tmp = std::string(kStateFile) + ".tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::trunc);
+        if (!ofs.is_open()) return;
+        ofs << "ts_ms=" << now_ms << "\n";
+        ofs << "period_ms=" << period_ms << "\n";
+        ofs << "pkg=" << pkg << "\n";
+        ofs << "layer=" << layer << "\n";
+        ofs << "frames=" << r.frames << "\n";
+        ofs << "status=" << status << "\n";
+        ofs << "fps=" << r.fps << "\n";
+    }
+    std::rename(tmp.c_str(), kStateFile);
 }
 
 void write_pid() {
@@ -196,22 +195,46 @@ int run_daemon_loop(int period_ms) {
     std::string cached_pkg;
     std::string cached_layer;
     auto last_meta_refresh = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    auto last_probe = last_meta_refresh;
 
     while (g_running.load()) {
         auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_meta_refresh).count() >= 1200) {
-            cached_pkg = find_foreground_pkg();
-            cached_layer = resolve_layer(cached_pkg);
+        auto since_meta = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_meta_refresh).count();
+        if (since_meta >= 1200) {
+            std::string pkg = find_foreground_pkg();
+            if (pkg != cached_pkg) {
+                cached_pkg = pkg;
+                cached_layer.clear();          // app switched -> re-resolve right away
+            }
             last_meta_refresh = now;
         }
 
-        double fps = -1.0;
+        FpsResult res;
+        const char* status = "nolayer";
+
         if (!cached_layer.empty()) {
-            std::string cmd = "dumpsys SurfaceFlinger --latency \"" + cached_layer + "\"";
-            fps = compute_fps_from_latency(run_cmd(cmd));
+            res = sample_layer(cached_layer);
+            status = res.fps > 0 ? "ok" : (res.fps == 0 ? "idle" : "nodata");
         }
 
-        write_state(cached_pkg, cached_layer, fps);
+        // Re-pick the layer when the cached one is missing/silent, or every 5s to follow
+        // the window <-> SurfaceView switch that many games do.
+        auto since_probe = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_probe).count();
+        if (!cached_pkg.empty() && (cached_layer.empty() || res.fps <= 0 || since_probe >= 5000) &&
+            since_probe >= 800) {
+            FpsResult best;
+            std::string layer = choose_layer(list_candidate_layers(cached_pkg), &best);
+            last_probe = std::chrono::steady_clock::now();
+            if (!layer.empty()) {
+                cached_layer = layer;
+                if (best.fps >= res.fps) {
+                    res = best;
+                    status = res.fps > 0 ? "ok" : (res.fps == 0 ? "idle" : "nodata");
+                }
+            }
+        }
+
+        write_state(cached_pkg, cached_layer, res, period_ms, status);
         std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
     }
 

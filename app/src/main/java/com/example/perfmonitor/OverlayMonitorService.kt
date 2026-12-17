@@ -68,16 +68,18 @@ class OverlayMonitorService : Service() {
     private var lastRamTotalGb: Float = 0f
     private var lastTempC: Float? = null
 
-    private fun resolveActiveFps(fallbackFps: Int): Int {
-        if (ShizukuShellBridge.hasPermission()) {
-            val shizukuFps = ShizukuShellBridge.latestGameFps
-            return if (shizukuFps != null && shizukuFps > 0f) {
-                shizukuFps.roundToInt()
-            } else {
-                0
-            }
+    /**
+     * Only a real SurfaceFlinger measurement is shown. The Choreographer value (the overlay's own
+     * refresh rate) is NOT the game's FPS, so it is never used as a fallback.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun resolveActiveFps(ownRefreshFps: Int): Int {
+        val real = ShizukuShellBridge.latestGameFps
+        return if (ShizukuShellBridge.hasPermission() && real != null && real > 0f) {
+            real.roundToInt()
+        } else {
+            0
         }
-        return fallbackFps
     }
 
     private fun ensureShizukuSamplingStarted(intervalMs: Long) {

@@ -28,6 +28,7 @@ class FpsMonitorEngine(
     private val frameHistoryByPkg = HashMap<String, ArrayDeque<Long>>()
     private var lastSample: FpsSample? = null
     private var lastSampleElapsedMs: Long = 0L
+    private val lastNewFrameElapsedMs = HashMap<String, Long>()
 
     suspend fun sampleFps(forceRefresh: Boolean = false): FpsSample? = mutex.withLock {
         val now = SystemClock.elapsedRealtime()
@@ -39,14 +40,16 @@ class FpsMonitorEngine(
         val pkg = withTimeoutOrNull(600L) { getForegroundPackage() }?.trim().orEmpty()
         if (pkg.isEmpty()) return@withLock cached
 
-        val gfxOutput = runShellSafe("dumpsys gfxinfo $pkg framestats")
-        val gfxTimestamps = parseGfxFramestatsTimestamps(gfxOutput)
+        // SurfaceFlinger sees every layer (OpenGL/Vulkan games included). gfxinfo only knows
+        // HWUI-rendered UI frames, so it is used only when SurfaceFlinger yields nothing.
+        val sfOutput = runShellSafe("dumpsys SurfaceFlinger --latency")
+        val sfTimestamps = parseSurfaceFlingerLatencyTimestamps(sfOutput)
 
-        val (timestamps, sourceName) = if (gfxTimestamps.size >= 2) {
-            gfxTimestamps to "gfxinfo"
+        val (timestamps, sourceName) = if (sfTimestamps.size >= 2) {
+            sfTimestamps to "surfaceflinger"
         } else {
-            val sfOutput = runShellSafe("dumpsys SurfaceFlinger --latency")
-            parseSurfaceFlingerLatencyTimestamps(sfOutput) to "surfaceflinger"
+            val gfxOutput = runShellSafe("dumpsys gfxinfo $pkg framestats")
+            parseGfxFramestatsTimestamps(gfxOutput) to "gfxinfo"
         }
 
         if (timestamps.size < 2) {
@@ -54,9 +57,22 @@ class FpsMonitorEngine(
         }
 
         val history = frameHistoryByPkg.getOrPut(pkg) { ArrayDeque(128) }
-        appendUniqueSortedTimestamps(history, timestamps, maxKeep = 90)
+        val lastBefore = history.lastOrNull()
+        appendUniqueSortedTimestamps(history, timestamps, maxKeep = 240)
+        if (history.lastOrNull() != lastBefore) {
+            lastNewFrameElapsedMs[pkg] = now
+        }
         if (history.size < 2) {
             return@withLock cached
+        }
+
+        // No new presented frame for a while -> the app is really idle (0 FPS), not "last value".
+        val idleForMs = now - (lastNewFrameElapsedMs[pkg] ?: now)
+        if (idleForMs > 1500L) {
+            val idle = FpsSample(0.0, 0.0, 0, sourceName, now)
+            lastSample = idle
+            lastSampleElapsedMs = now
+            return@withLock idle
         }
 
         val computed = computeFpsFromHistory(history, sourceName, now) ?: return@withLock cached
@@ -67,6 +83,7 @@ class FpsMonitorEngine(
 
     fun reset() {
         frameHistoryByPkg.clear()
+        lastNewFrameElapsedMs.clear()
         lastSample = null
         lastSampleElapsedMs = 0L
     }
@@ -149,34 +166,29 @@ class FpsMonitorEngine(
         source: String,
         nowElapsedMs: Long
     ): FpsSample? {
-        val windowSize = min(history.size, 60)
-        if (windowSize < 2) return null
-        val startIdx = history.size - windowSize
-        var sumDeltaNs = 0L
-        var validDeltas = 0
+        val last = history.last()
+        val windowNs = 1_000_000_000L
+        var startIdx = history.size - 1
+        while (startIdx > 0 && last - history[startIdx - 1] <= windowNs) startIdx--
+        // Need at least 3 frames for a stable window; otherwise use the last two.
+        if (history.size - startIdx < 3) startIdx = max(0, history.size - 3)
+        val count = history.size - startIdx
+        if (count < 2) return null
+
+        val spanNs = last - history[startIdx]
+        if (spanNs <= 0L) return null
+
+        val jankThresholdNs = (vsyncBudgetMs * 1_500_000.0).toLong()   // > 1.5 vsync = a missed frame
         var jankCount = 0
-        val jankThresholdNs = (vsyncBudgetMs * 1_000_000.0).toLong()
-        var prev = history[startIdx]
         for (i in (startIdx + 1) until history.size) {
-            val curr = history[i]
-            val deltaNs = curr - prev
-            prev = curr
-            if (deltaNs in 1_000_000L..2_000_000_000L) {
-                sumDeltaNs += deltaNs
-                validDeltas++
-                if (deltaNs > jankThresholdNs) {
-                    jankCount++
-                }
-            }
+            if (history[i] - history[i - 1] > jankThresholdNs) jankCount++
         }
-        if (validDeltas == 0 || sumDeltaNs <= 0L) return null
-        val avgDeltaNs = sumDeltaNs.toDouble() / validDeltas.toDouble()
-        val avgFrameTimeMs = avgDeltaNs / 1_000_000.0
-        val rawFps = 1_000_000_000.0 / avgDeltaNs
-        val clampedFps = max(1.0, min(240.0, rawFps))
-        val roundedFps = ((clampedFps * 10.0).toInt()) / 10.0
+
+        val rawFps = (count - 1) * 1_000_000_000.0 / spanNs.toDouble()
+        val clampedFps = max(0.0, min(480.0, rawFps))
+        val avgFrameTimeMs = spanNs.toDouble() / (count - 1) / 1_000_000.0
         return FpsSample(
-            fps = roundedFps,
+            fps = ((clampedFps * 10.0).toInt()) / 10.0,
             avgFrameTimeMs = ((avgFrameTimeMs * 100.0).toInt()) / 100.0,
             jankCount = jankCount,
             source = source,

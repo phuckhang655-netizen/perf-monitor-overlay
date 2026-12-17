@@ -18,7 +18,8 @@ data class DaemonFpsState(
     val timestampMs: Long,
     val pkg: String,
     val layer: String,
-    val fps: Double
+    val fps: Double,
+    val status: String = ""
 )
 
 object ShizukuShellBridge {
@@ -71,8 +72,7 @@ object ShizukuShellBridge {
                 val pkg = resolveForegroundPackage()
                 val layer = if (pkg != null) resolveTargetLayer(pkg) else null
                 if (!layer.isNullOrBlank()) {
-                    val escaped = layer.replace("\"", "\\\"")
-                    "dumpsys SurfaceFlinger --latency \"$escaped\""
+                    "dumpsys SurfaceFlinger --latency " + shellQuote(layer)
                 } else {
                     cmd
                 }
@@ -212,14 +212,21 @@ object ShizukuShellBridge {
         return ok
     }
 
+    /**
+     * Reads the state file written by perf_daemon. Returns null when the data is missing,
+     * stale (daemon dead / game closed) or the daemon could not measure anything (fps < 0).
+     * fps == 0.0 means "layer is idle", which is a real measurement.
+     */
     fun readDaemonState(): DaemonFpsState? {
         if (!hasPermission()) return null
         val raw = executeShellCommand("cat \"$DAEMON_STATE_PATH\" 2>/dev/null") ?: return null
         if (raw.isBlank()) return null
 
         var tsMs = 0L
+        var periodMs = 500L
         var pkg = ""
         var layer = ""
+        var status = ""
         var fps = -1.0
 
         raw.lineSequence().forEach { line ->
@@ -229,21 +236,25 @@ object ShizukuShellBridge {
             val v = line.substring(idx + 1).trim()
             when (k) {
                 "ts_ms" -> tsMs = v.toLongOrNull() ?: 0L
+                "period_ms" -> periodMs = v.toLongOrNull() ?: 500L
                 "pkg" -> pkg = v
                 "layer" -> layer = v
+                "status" -> status = v
                 "fps" -> fps = v.toDoubleOrNull() ?: -1.0
             }
         }
 
-        if (fps <= 0.0 || fps.isNaN() || fps.isInfinite() || fps > 240.0) {
-            return null
-        }
+        if (fps < 0.0 || fps.isNaN() || fps.isInfinite() || fps > 480.0) return null
+
+        val maxAgeMs = maxOf(3000L, periodMs * 3 + 1500L)
+        if (tsMs <= 0L || System.currentTimeMillis() - tsMs > maxAgeMs) return null
 
         return DaemonFpsState(
             timestampMs = tsMs,
             pkg = pkg,
             layer = layer,
-            fps = fps
+            fps = fps,
+            status = status
         )
     }
 
@@ -329,21 +340,18 @@ object ShizukuShellBridge {
         return detected
     }
 
+    /** Layer name exactly as `dumpsys SurfaceFlinger --latency` expects it (keeps the "#id" suffix). */
     private fun extractCleanLayerName(rawLine: String): String {
-        val trimmed = rawLine.trim()
-        val insideBraces = if (trimmed.startsWith("RequestedLayerState{") && trimmed.endsWith("}")) {
-            trimmed.removePrefix("RequestedLayerState{").removeSuffix("}")
-        } else {
-            trimmed
+        var t = rawLine.trim()
+        if (t.startsWith("RequestedLayerState{")) {
+            t = t.removePrefix("RequestedLayerState{").removeSuffix("}")
         }
-        val hashIdx = insideBraces.lastIndexOf('#')
-        val baseName = if (hashIdx > 0) {
-            insideBraces.substring(0, hashIdx)
-        } else {
-            insideBraces
-        }
-        return baseName.trim()
+        val m = Regex("#\\d+(?=\\s|$)").find(t)
+        if (m != null) return t.substring(0, m.range.last + 1).trim()
+        return t.substringBefore(" parentId=").trim()
     }
+
+    private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
     private fun resolveTargetLayer(pkg: String): String? {
         val now = System.currentTimeMillis()
@@ -359,9 +367,11 @@ object ShizukuShellBridge {
             .toList()
         if (cleanLayers.isEmpty()) return cached
 
-        val matchedPkg = cleanLayers.lastOrNull { name ->
+        val pkgLayers = cleanLayers.filter { name ->
             name.contains(pkg, ignoreCase = true) && !name.contains("perfmonitor", ignoreCase = true)
         }
+        val matchedPkg = pkgLayers.lastOrNull { it.contains("SurfaceView") || it.contains("BLAST") }
+            ?: pkgLayers.lastOrNull()
 
         val selected = matchedPkg ?: cleanLayers.lastOrNull { name ->
             !name.contains("StatusBar", ignoreCase = true) &&
@@ -405,12 +415,15 @@ object ShizukuShellBridge {
         selfPackageName: String = "com.example.perfmonitor",
         executeShell: ((String) -> String?)? = null
     ): Float? {
-        if (!hasPermission()) return null
+        if (!hasPermission()) {
+            clearLatest()
+            return null
+        }
         return try {
             val daemonState = readDaemonState()
-            if (daemonState != null && daemonState.fps > 0.0) {
+            if (daemonState != null) {
                 val roundedFps = ((daemonState.fps * 10.0).toInt()) / 10.0
-                val avgMs = ((1000.0 / roundedFps) * 100.0).toInt() / 100.0
+                val avgMs = if (roundedFps > 0.0) ((1000.0 / roundedFps) * 100.0).toInt() / 100.0 else 0.0
                 latestSample = FpsSample(
                     fps = roundedFps,
                     avgFrameTimeMs = avgMs,
@@ -424,23 +437,32 @@ object ShizukuShellBridge {
                 return fpsFloat
             }
 
+            // Daemon has nothing usable: try the in-app SurfaceFlinger reader.
             val sample = runBlocking {
                 fpsEngine.sampleFps(forceRefresh = false)
             }
-            if (sample != null && sample.fps > 0.0) {
+            if (sample != null && sample.fps >= 0.0) {
                 latestSample = sample
                 val fpsFloat = sample.fps.toFloat()
                 latestGameFps = fpsFloat
                 lastShellError = null
                 fpsFloat
             } else {
+                // No real measurement: do not keep showing the previous (stale) value.
+                clearLatest()
                 lastShellError = null
                 null
             }
         } catch (e: Exception) {
+            clearLatest()
             lastShellError = e.message ?: "Lỗi ngoại lệ khi đọc FPS"
             null
         }
+    }
+
+    private fun clearLatest() {
+        latestGameFps = null
+        latestSample = null
     }
 
     fun runInBackground(block: () -> Unit) {
