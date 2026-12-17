@@ -49,7 +49,6 @@ class OverlayMonitorService : Service() {
     private lateinit var windowManager: WindowManager
     private var overlayView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-
     private var topPillBar: LinearLayout? = null
     private var gaugesRow: LinearLayout? = null
     private var hudGaugeCpu: CircularPercentView? = null
@@ -82,12 +81,16 @@ class OverlayMonitorService : Service() {
     }
 
     private fun ensureShizukuSamplingStarted(intervalMs: Long) {
-        if (ShizukuShellBridge.hasPermission()) {
-            ShizukuShellBridge.startSamplingLoop(
-                selfPackageName = packageName,
-                periodMs = intervalMs
-            )
+        if (!ShizukuShellBridge.hasPermission()) return
+        if (!ShizukuShellBridge.isDaemonRunning) {
+            ShizukuShellBridge.runInBackground {
+                ShizukuShellBridge.deployAndStartDaemon(this@OverlayMonitorService, intervalMs)
+            }
         }
+        ShizukuShellBridge.startSamplingLoop(
+            selfPackageName = packageName,
+            periodMs = intervalMs
+        )
     }
 
     private val pollRunnable = object : Runnable {
@@ -108,8 +111,9 @@ class OverlayMonitorService : Service() {
 
             val hasShizukuFps = ShizukuShellBridge.hasPermission() &&
                 (ShizukuShellBridge.latestGameFps ?: 0f) > 0f
+            val modeLabel = if (ShizukuShellBridge.isDaemonRunning) "Daemon SF" else "Shizuku SF"
             val sourceLabel = if (hasShizukuFps) {
-                "${snap.sourceSummary} + Shizuku SurfaceFlinger"
+                "${snap.sourceSummary} + $modeLabel"
             } else {
                 snap.sourceSummary
             }
@@ -353,7 +357,6 @@ class OverlayMonitorService : Service() {
 
         view.setOnTouchListener { _, event ->
             doubleTapDetector.onTouchEvent(event)
-
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -464,6 +467,9 @@ class OverlayMonitorService : Service() {
         mainHandler.removeCallbacks(pollRunnable)
         fpsSampler.stop()
         ShizukuShellBridge.stopSamplingLoop()
+        ShizukuShellBridge.runInBackground {
+            ShizukuShellBridge.stopDaemon()
+        }
         ShizukuShellBridge.unregisterListeners()
         overlayView?.let {
             try {
