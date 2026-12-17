@@ -25,8 +25,6 @@ class FpsMonitorEngine(
     private val vsyncBudgetMs: Double = 16.67
 ) {
     private val mutex = Mutex()
-
-    // Lưu lịch sử frame timestamp (ns) theo từng package để tính cửa sổ trượt mượt mà
     private val frameHistoryByPkg = HashMap<String, ArrayDeque<Long>>()
     private var lastSample: FpsSample? = null
     private var lastSampleElapsedMs: Long = 0L
@@ -41,14 +39,12 @@ class FpsMonitorEngine(
         val pkg = withTimeoutOrNull(600L) { getForegroundPackage() }?.trim().orEmpty()
         if (pkg.isEmpty()) return@withLock cached
 
-        // 1. Thử lấy từ gfxinfo framestats trước (nhanh, có cấu trúc rõ ràng)
         val gfxOutput = runShellSafe("dumpsys gfxinfo $pkg framestats")
         val gfxTimestamps = parseGfxFramestatsTimestamps(gfxOutput)
 
         val (timestamps, sourceName) = if (gfxTimestamps.size >= 2) {
             gfxTimestamps to "gfxinfo"
         } else {
-            // 2. Fallback sang SurfaceFlinger --latency nếu gfxinfo không đủ dữ liệu
             val sfOutput = runShellSafe("dumpsys SurfaceFlinger --latency")
             parseSurfaceFlingerLatencyTimestamps(sfOutput) to "surfaceflinger"
         }
@@ -59,7 +55,6 @@ class FpsMonitorEngine(
 
         val history = frameHistoryByPkg.getOrPut(pkg) { ArrayDeque(128) }
         appendUniqueSortedTimestamps(history, timestamps, maxKeep = 90)
-
         if (history.size < 2) {
             return@withLock cached
         }
@@ -88,22 +83,14 @@ class FpsMonitorEngine(
         }
     }
 
-    /**
-     * Trích xuất mốc thời gian khung hình (ns) từ output `dumpsys gfxinfo <pkg> framestats`.
-     * Các dòng dữ liệu frame gồm nhiều cột số nguyên (ns); ưu tiên lấy cột mốc hoàn thành/hiển thị hợp lệ.
-     */
     private fun parseGfxFramestatsTimestamps(raw: String): List<Long> {
         if (raw.isBlank()) return emptyList()
         val result = ArrayList<Long>(64)
-
         raw.lineSequence().forEach { line ->
             val trimmed = line.trim()
             if (trimmed.isEmpty() || !trimmed[0].isDigit()) return@forEach
-
             val parts = trimmed.split(',', ' ', '\t').filter { it.isNotEmpty() }
             if (parts.size < 4) return@forEach
-
-            // Tìm các giá trị timestamp lớn (ns thường > 1_000_000_000)
             var bestTs = 0L
             for (token in parts) {
                 val v = token.toLongOrNull() ?: continue
@@ -118,22 +105,15 @@ class FpsMonitorEngine(
         return result
     }
 
-    /**
-     * Trích xuất chuỗi timestamp (ns) từ `dumpsys SurfaceFlinger --latency`.
-     * Dòng đầu thường là refresh period (ns), các dòng sau có 3 cột timestamp (ns).
-     */
     private fun parseSurfaceFlingerLatencyTimestamps(raw: String): List<Long> {
         if (raw.isBlank()) return emptyList()
         val result = ArrayList<Long>(64)
-
         raw.lineSequence().forEach { line ->
             val parts = line.trim().split(Regex("\\s+"))
             if (parts.size < 3) return@forEach
-
             val t0 = parts[0].toLongOrNull() ?: return@forEach
             val t1 = parts[1].toLongOrNull() ?: return@forEach
             val t2 = parts[2].toLongOrNull() ?: return@forEach
-
             val candidate = when {
                 t1 > 0L && t1 != Long.MAX_VALUE -> t1
                 t2 > 0L && t2 != Long.MAX_VALUE -> t2
@@ -171,20 +151,16 @@ class FpsMonitorEngine(
     ): FpsSample? {
         val windowSize = min(history.size, 60)
         if (windowSize < 2) return null
-
         val startIdx = history.size - windowSize
         var sumDeltaNs = 0L
         var validDeltas = 0
         var jankCount = 0
         val jankThresholdNs = (vsyncBudgetMs * 1_000_000.0).toLong()
-
         var prev = history[startIdx]
         for (i in (startIdx + 1) until history.size) {
             val curr = history[i]
             val deltaNs = curr - prev
             prev = curr
-
-            // Bỏ qua delta bất thường (ví dụ tạm dừng quá lâu > 2 giây hoặc nhảy lùi)
             if (deltaNs in 1_000_000L..2_000_000_000L) {
                 sumDeltaNs += deltaNs
                 validDeltas++
@@ -193,16 +169,12 @@ class FpsMonitorEngine(
                 }
             }
         }
-
         if (validDeltas == 0 || sumDeltaNs <= 0L) return null
-
         val avgDeltaNs = sumDeltaNs.toDouble() / validDeltas.toDouble()
         val avgFrameTimeMs = avgDeltaNs / 1_000_000.0
         val rawFps = 1_000_000_000.0 / avgDeltaNs
-        // Giới hạn biên hợp lý để tránh nhiễu đột biến
         val clampedFps = max(1.0, min(240.0, rawFps))
         val roundedFps = ((clampedFps * 10.0).toInt()) / 10.0
-
         return FpsSample(
             fps = roundedFps,
             avgFrameTimeMs = ((avgFrameTimeMs * 100.0).toInt()) / 100.0,
