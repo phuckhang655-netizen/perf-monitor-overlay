@@ -1,5 +1,6 @@
 package com.example.perfmonitor
 
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -13,9 +14,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
+data class DaemonFpsState(
+    val timestampMs: Long,
+    val pkg: String,
+    val layer: String,
+    val fps: Double
+)
+
 object ShizukuShellBridge {
 
     const val SHIZUKU_PERMISSION_REQUEST_CODE = 1001
+    private const val DAEMON_BIN_PATH = "/data/local/tmp/perf_daemon"
+    private const val DAEMON_STATE_PATH = "/data/local/tmp/perf_fps.txt"
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -34,6 +44,10 @@ object ShizukuShellBridge {
 
     @Volatile
     var lastShellError: String? = null
+        private set
+
+    @Volatile
+    var isDaemonRunning: Boolean = false
         private set
 
     @Volatile
@@ -82,6 +96,7 @@ object ShizukuShellBridge {
         fpsEngine.reset()
         cachedTargetLayer = null
         cachedLayerForPkg = null
+        isDaemonRunning = false
         lastShellError = "Dịch vụ Shizuku đã dừng"
     }
 
@@ -155,6 +170,72 @@ object ShizukuShellBridge {
             permissionCallback = null
             onResult(false, "Lỗi xin quyền Shizuku: ${e.message ?: "không xác định"}")
         }
+    }
+
+    fun deployAndStartDaemon(context: Context, periodMs: Long = 500L): Boolean {
+        if (!hasPermission()) return false
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val srcBin = "$nativeDir/libperf_daemon.so"
+        val safePeriod = periodMs.coerceIn(250L, 5000L)
+
+        val cmd = """
+            if [ -f "$srcBin" ]; then
+                cp "$srcBin" "$DAEMON_BIN_PATH" && chmod 0755 "$DAEMON_BIN_PATH"
+            fi
+            if [ -x "$DAEMON_BIN_PATH" ]; then
+                "$DAEMON_BIN_PATH" stop >/dev/null 2>&1
+                "$DAEMON_BIN_PATH" start $safePeriod
+            else
+                exit 127
+            fi
+        """.trimIndent()
+
+        val out = executeShellCommand(cmd)
+        val ok = out != null && lastShellError == null
+        isDaemonRunning = ok
+        return ok
+    }
+
+    fun stopDaemon(): Boolean {
+        if (!hasPermission()) return false
+        val out = executeShellCommand("if [ -x \"$DAEMON_BIN_PATH\" ]; then \"$DAEMON_BIN_PATH\" stop; fi")
+        isDaemonRunning = false
+        return out != null
+    }
+
+    fun readDaemonState(): DaemonFpsState? {
+        if (!hasPermission()) return null
+        val raw = executeShellCommand("cat \"$DAEMON_STATE_PATH\" 2>/dev/null") ?: return null
+        if (raw.isBlank()) return null
+
+        var tsMs = 0L
+        var pkg = ""
+        var layer = ""
+        var fps = -1.0
+
+        raw.lineSequence().forEach { line ->
+            val idx = line.indexOf('=')
+            if (idx <= 0) return@forEach
+            val k = line.substring(0, idx).trim()
+            val v = line.substring(idx + 1).trim()
+            when (k) {
+                "ts_ms" -> tsMs = v.toLongOrNull() ?: 0L
+                "pkg" -> pkg = v
+                "layer" -> layer = v
+                "fps" -> fps = v.toDoubleOrNull() ?: -1.0
+            }
+        }
+
+        if (fps <= 0.0 || fps.isNaN() || fps.isInfinite() || fps > 240.0) {
+            return null
+        }
+
+        return DaemonFpsState(
+            timestampMs = tsMs,
+            pkg = pkg,
+            layer = layer,
+            fps = fps
+        )
     }
 
     fun executeShellCommand(command: String): String? {
@@ -317,6 +398,23 @@ object ShizukuShellBridge {
     ): Float? {
         if (!hasPermission()) return null
         return try {
+            val daemonState = readDaemonState()
+            if (daemonState != null && daemonState.fps > 0.0) {
+                val roundedFps = ((daemonState.fps * 10.0).toInt()) / 10.0
+                val avgMs = ((1000.0 / roundedFps) * 100.0).toInt() / 100.0
+                latestSample = FpsSample(
+                    fps = roundedFps,
+                    avgFrameTimeMs = avgMs,
+                    jankCount = 0,
+                    source = "daemon:sf",
+                    timestampMs = daemonState.timestampMs
+                )
+                val fpsFloat = roundedFps.toFloat()
+                latestGameFps = fpsFloat
+                lastShellError = null
+                return fpsFloat
+            }
+
             val sample = runBlocking {
                 fpsEngine.sampleFps(forceRefresh = false)
             }
@@ -327,7 +425,7 @@ object ShizukuShellBridge {
                 lastShellError = null
                 fpsFloat
             } else {
-                lastShellError = "Chưa lấy được timestamp khung hình từ gfxinfo/SurfaceFlinger"
+                lastShellError = "Chưa lấy được timestamp khung hình từ daemon/gfxinfo/SurfaceFlinger"
                 null
             }
         } catch (e: Exception) {
