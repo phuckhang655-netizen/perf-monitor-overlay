@@ -174,32 +174,35 @@ object ShizukuShellBridge {
         pollTask = null
     }
 
-    fun sampleSurfaceFlingerFps(
-        selfPackageName: String,
-        executeShell: (String) -> String? = { cmd -> executeShellCommand(cmd) }
-    ): Float? {
-        if (!hasPermission()) return null
-        return try {
-            executeShell("dumpsys SurfaceFlinger --timestats -clear -enable") ?: run {
-                lastShellError = "Không chạy được lệnh bật timestats SurfaceFlinger"
-                return null
+        fun sampleSurfaceFlingerFps(
+            selfPackageName: String,
+            executeShell: (String) -> String? = { cmd -> executeShellCommand(cmd) }
+        ): Float? {
+            if (!hasPermission()) return null
+            return try {
+                executeShell("dumpsys SurfaceFlinger --timestats -clear -enable") ?: run {
+                    lastShellError = "Lỗi bật timestats SurfaceFlinger"
+                    return null
+                }
+                Thread.sleep(700L)
+                val dump = executeShell("dumpsys SurfaceFlinger --timestats -dump")
+                if (dump.isNullOrBlank()) {
+                    lastShellError = "Dump SurfaceFlinger rỗng"
+                  return null
+                }
+                val parsed = SurfaceFlingerFpsReader.parseAverageFps(dump, selfPackageName)
+                if (parsed != null && parsed > 0f) {
+                    latestGameFps = parsed
+                    lastShellError = null
+                } else {
+                    lastShellError = "Không khớp dữ liệu FPS trong dump"
+                }
+                parsed
+            } catch (e: Exception) {
+                lastShellError = e.message ?: "Lỗi ngoại lệ khi đọc FPS"
+                null
             }
-            Thread.sleep(450L)
-            val dump = executeShell("dumpsys SurfaceFlinger --timestats -dump") ?: run {
-                lastShellError = "Không đọc được dump SurfaceFlinger"
-                return null
-            }
-            val parsed = SurfaceFlingerFpsReader.parseAverageFps(dump, selfPackageName)
-            if (parsed != null && parsed > 0f) {
-                latestGameFps = parsed
-                lastShellError = null
-            }
-            parsed
-        } catch (e: Exception) {
-            lastShellError = e.message
-            null
         }
-    }
 
     fun runInBackground(block: () -> Unit) {
         ioExecutor.execute(block)
