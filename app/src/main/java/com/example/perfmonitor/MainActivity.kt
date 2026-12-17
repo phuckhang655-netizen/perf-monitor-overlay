@@ -32,7 +32,8 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_RAM = "extra_ram"
         const val EXTRA_RAM_USED_GB = "extra_ram_used_gb"
         const val EXTRA_RAM_TOTAL_GB = "extra_ram_total_gb"
-        private const val DEBUG_SHELL_COMMAND = "dumpsys SurfaceFlinger --latency"
+        private const val DEBUG_SHELL_COMMAND =
+            "dumpsys SurfaceFlinger --list | grep -iE 'surface|blast|game|view|window|perfmonitor' | head -n 25"
     }
 
     private lateinit var binding: ActivityMainBinding
