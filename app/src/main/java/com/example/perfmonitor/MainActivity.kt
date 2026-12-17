@@ -1,11 +1,9 @@
 package com.example.perfmonitor
 
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -15,21 +13,16 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.text.InputFilter
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import com.example.perfmonitor.databinding.ActivityMainBinding
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -37,7 +30,6 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_RAM = "extra_ram"
         const val EXTRA_RAM_USED_GB = "extra_ram_used_gb"
         const val EXTRA_RAM_TOTAL_GB = "extra_ram_total_gb"
-        private const val REQ_POST_NOTIFICATIONS = 3001
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -45,9 +37,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fpsSampler: FpsSampler
     private val uiHandler = Handler(Looper.getMainLooper())
 
-    private var rootScrollView: ScrollView? = null
-    private var adbSectionView: LinearLayout? = null
-    private var etPairPortInput: EditText? = null
+    private var tvShizukuStatus: TextView? = null
+    private var btnToggleShizukuSampling: Button? = null
 
     private var gaugeCpu: CircularPercentView? = null
     private var gaugeGpu: CircularPercentView? = null
@@ -97,6 +88,15 @@ class MainActivity : AppCompatActivity() {
     private val localPollRunnable = object : Runnable {
         override fun run() {
             val intervalMs = MonitorPrefs.getPollIntervalMs(this@MainActivity)
+            val shizukuFps = if (ShizukuShellBridge.hasPermission()) {
+                ShizukuShellBridge.latestGameFps
+            } else {
+                null
+            }
+            if (shizukuFps != null && shizukuFps > 0f) {
+                localFps = shizukuFps.toInt()
+            }
+
             if (!OverlayMonitorService.isOverlayRunning) {
                 val snap = telemetryReader.readSnapshot()
                 lastCpu = snap.cpuPercent
@@ -116,9 +116,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ShizukuShellBridge.registerListeners()
+
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        rootScrollView = binding.root as? ScrollView
         attachGaugesAndToggles()
 
         telemetryReader = HardwareTelemetryReader(this)
@@ -133,8 +134,12 @@ class MainActivity : AppCompatActivity() {
         lastZones = initialSnap.readableZones
 
         fpsSampler = FpsSampler { fps ->
-            localFps = fps
-            renderMetrics()
+            val shizukuActive = ShizukuShellBridge.hasPermission() &&
+                (ShizukuShellBridge.latestGameFps ?: 0f) > 0f
+            if (!shizukuActive) {
+                localFps = fps
+                renderMetrics()
+            }
         }
 
         binding.btnGrantPermission.setOnClickListener {
@@ -155,7 +160,12 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val serviceIntent = Intent(this, OverlayMonitorService::class.java)
+            val serviceIntent = Intent(this, OverlayMonitorService::class.java).apply {
+                putExtra(
+                    OverlayMonitorService.EXTRA_PERIOD_MS,
+                    MonitorPrefs.getPollIntervalMs(this@MainActivity)
+                )
+            }
             if (OverlayMonitorService.isOverlayRunning) {
                 stopService(serviceIntent)
             } else {
@@ -168,53 +178,8 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed({ updateUiState() }, 250L)
         }
 
-        handleIntentFocus(intent)
         renderMetrics()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIntentFocus(intent)
-    }
-
-    private fun handleIntentFocus(intent: Intent?) {
-        if (intent?.getBooleanExtra("focus_adb_pairing", false) == true) {
-            adbSectionView?.post {
-                rootScrollView?.smoothScrollTo(0, adbSectionView?.top ?: 0)
-                etPairPortInput?.requestFocus()
-            }
-        }
-    }
-
-    private fun ensureNotificationPermissionAndShowHelper(portHint: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    REQ_POST_NOTIFICATIONS
-                )
-                return
-            }
-        }
-        AdbPairingNotificationHelper.showPairingHelperNotification(this, portHint)
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_POST_NOTIFICATIONS) {
-            val portHint = etPairPortInput?.text?.toString()?.trim() ?: ""
-            AdbPairingNotificationHelper.showPairingHelperNotification(this, portHint)
-        }
+        refreshShizukuStatus()
     }
 
     override fun onResume() {
@@ -227,6 +192,7 @@ class MainActivity : AppCompatActivity() {
         }
         fpsSampler.start()
         updateUiState()
+        refreshShizukuStatus()
         uiHandler.removeCallbacks(localPollRunnable)
         uiHandler.post(localPollRunnable)
     }
@@ -239,6 +205,12 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null)
+        ShizukuShellBridge.unregisterListeners()
+        super.onDestroy()
     }
 
     private fun dp(value: Int): Int {
@@ -390,10 +362,7 @@ class MainActivity : AppCompatActivity() {
         panel.addView(swCompact)
 
         panel.addView(buildPollIntervalSection())
-
-        val adbSection = buildAdbWirelessSection()
-        adbSectionView = adbSection
-        panel.addView(adbSection)
+        panel.addView(buildShizukuSection())
 
         val dumpView = TextView(this).apply {
             textSize = 11f
@@ -415,409 +384,4 @@ class MainActivity : AppCompatActivity() {
         val section = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = boxBg("#0E1626", "#25344F", 12)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(10)
-            }
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val tvTitle = TextView(this).apply {
-            text = "Độ trễ cập nhật (8 mốc)"
-            setTextColor(Color.parseColor("#F8FAFC"))
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val tvCurrent = TextView(this).apply {
-            setTextColor(Color.parseColor("#38BDF8"))
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-        }
-
-        header.addView(tvTitle)
-        header.addView(tvCurrent)
-        section.addView(header)
-
-        val buttons = mutableMapOf<Long, TextView>()
-
-        fun refreshSelection(selectedMs: Long) {
-            tvCurrent.text = "${selectedMs} ms"
-            buttons.forEach { (ms, btn) ->
-                val selected = ms == selectedMs
-                btn.setTextColor(
-                    if (selected) Color.parseColor("#06101D") else Color.parseColor("#CBD5E1")
-                )
-                btn.setTypeface(btn.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                btn.background = if (selected) {
-                    boxBg("#38BDF8", "#7DD3FC", 8)
-                } else {
-                    boxBg("#162136", "#2A3B5C", 8)
-                }
-            }
-        }
-
-        MonitorPrefs.POLL_INTERVAL_OPTIONS_MS.chunked(4).forEachIndexed { rowIdx, chunk ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(if (rowIdx == 0) 8 else 6)
-                }
-            }
-
-            chunk.forEachIndexed { colIdx, ms ->
-                val btn = TextView(this).apply {
-                    text = "${ms}ms"
-                    textSize = 12f
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(7), 0, dp(7))
-                    layoutParams = LinearLayout.LayoutParams(
-                        0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        1f
-                    ).apply {
-                        if (colIdx < chunk.lastIndex) rightMargin = dp(6)
-                    }
-                    setOnClickListener {
-                        MonitorPrefs.setPollIntervalMs(this@MainActivity, ms)
-                        refreshSelection(ms)
-                        if (AdbWirelessClient.isConnected) {
-                            AdbWirelessClient.startSamplingLoop(packageName, ms)
-                        }
-                        uiHandler.removeCallbacks(localPollRunnable)
-                        uiHandler.post(localPollRunnable)
-                    }
-                }
-                buttons[ms] = btn
-                row.addView(btn)
-            }
-
-            section.addView(row)
-        }
-
-        refreshSelection(MonitorPrefs.getPollIntervalMs(this))
-        return section
-    }
-
-    private fun buildAdbWirelessSection(): LinearLayout {
-        val prefs = getSharedPreferences("perf_monitor_prefs", Context.MODE_PRIVATE)
-
-        fun styledInput(
-            hintText: String,
-            savedText: String,
-            maxLen: Int
-        ): EditText {
-            return EditText(this).apply {
-                hint = hintText
-                setText(savedText)
-                setHintTextColor(Color.parseColor("#64748B"))
-                setTextColor(Color.parseColor("#F8FAFC"))
-                textSize = 12f
-                gravity = Gravity.CENTER
-                inputType = InputType.TYPE_CLASS_NUMBER
-                filters = arrayOf(InputFilter.LengthFilter(maxLen))
-                setPadding(dp(6), dp(8), dp(6), dp(8))
-                background = boxBg("#162136", "#2A3B5C", 8)
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                )
-            }
-        }
-
-        val section = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = boxBg("#0E1626", "#25344F", 12)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(10)
-            }
-        }
-
-        val tvTitle = TextView(this).apply {
-            text = "ADB Không dây (FPS game thật)"
-            setTextColor(Color.parseColor("#F8FAFC"))
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-        }
-
-        val tvAdbStatus = TextView(this).apply {
-            textSize = 11f
-            setPadding(0, dp(4), 0, dp(8))
-            val savedDebugPort = prefs.getString("key_adb_debug_port", "") ?: ""
-            if (AdbWirelessClient.isConnected && AdbWirelessClient.activeDebugPort != null) {
-                text = "Trạng thái ADB: Đã kết nối 127.0.0.1:${AdbWirelessClient.activeDebugPort}"
-                setTextColor(Color.parseColor("#34D399"))
-            } else if (savedDebugPort.isNotEmpty()) {
-                text = "Trạng thái ADB: Đã lưu cổng $savedDebugPort (chờ kết nối phiên)"
-                setTextColor(Color.parseColor("#34D399"))
-            } else {
-                text = "Trạng thái ADB: Chưa kết nối (đang dùng UI FPS dự phòng)"
-                setTextColor(Color.parseColor("#94A3B8"))
-            }
-        }
-
-        val inputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val etPairPort = styledInput(
-            hintText = "Pair Port",
-            savedText = prefs.getString("key_adb_pair_port", "") ?: "",
-            maxLen = 5
-        ).apply {
-            (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(6)
-        }
-        etPairPortInput = etPairPort
-
-        val etPairCode = styledInput(
-            hintText = "Mã 6 số",
-            savedText = "",
-            maxLen = 6
-        ).apply {
-            (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(6)
-        }
-
-        val etDebugPort = styledInput(
-            hintText = "Debug Port",
-            savedText = prefs.getString("key_adb_debug_port", "") ?: "",
-            maxLen = 5
-        )
-
-        inputRow.addView(etPairPort)
-        inputRow.addView(etPairCode)
-        inputRow.addView(etDebugPort)
-
-        val btnNotifHelper = Button(this).apply {
-            text = "Thông báo ghép nối nhanh (kiểu Shizuku)"
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(Color.parseColor("#38BDF8"))
-            background = boxBg("#132036", "#2B4C7E", 8)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-            }
-            setOnClickListener {
-                val hintPort = etPairPort.text.toString().trim()
-                prefs.edit().putString("key_adb_pair_port", hintPort).apply()
-                ensureNotificationPermissionAndShowHelper(hintPort)
-                tvAdbStatus.text = "Trạng thái ADB: Đã gửi thông báo ghép nối nhanh"
-                tvAdbStatus.setTextColor(Color.parseColor("#38BDF8"))
-            }
-        }
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-            }
-        }
-
-        val btnPair = Button(this).apply {
-            text = "Ghép nối"
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(Color.parseColor("#F8FAFC"))
-            background = boxBg("#172238", "#38BDF8", 8)
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply {
-                rightMargin = dp(6)
-            }
-            setOnClickListener {
-                val pairPortStr = etPairPort.text.toString().trim()
-                val pairCode = etPairCode.text.toString().trim()
-                val pairPort = pairPortStr.toIntOrNull()
-
-                if (pairPort == null || pairCode.length != 6) {
-                    tvAdbStatus.text = "Trạng thái ADB: Nhập đủ Pair Port và mã ghép nối 6 số"
-                    tvAdbStatus.setTextColor(Color.parseColor("#F87171"))
-                    return@setOnClickListener
-                }
-
-                prefs.edit().putString("key_adb_pair_port", pairPortStr).apply()
-                tvAdbStatus.text = "Trạng thái ADB: Đang ghép nối tới cổng $pairPort..."
-                tvAdbStatus.setTextColor(Color.parseColor("#FBBF24"))
-
-                AdbWirelessClient.pairDevice(
-                    context = this@MainActivity,
-                    pairPort = pairPort,
-                    pairCode = pairCode
-                ) { ok, message ->
-                    runOnUiThread {
-                        tvAdbStatus.text = "Trạng thái ADB: $message"
-                        tvAdbStatus.setTextColor(
-                            Color.parseColor(if (ok) "#34D399" else "#F87171")
-                        )
-                    }
-                }
-            }
-        }
-
-        val btnConnect = Button(this).apply {
-            text = "Kết nối"
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(Color.parseColor("#06101D"))
-            background = boxBg("#38BDF8", "#7DD3FC", 8)
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f
-            )
-            setOnClickListener {
-                val debugPortStr = etDebugPort.text.toString().trim()
-                val debugPort = debugPortStr.toIntOrNull()
-
-                if (debugPort == null) {
-                    tvAdbStatus.text = "Trạng thái ADB: Nhập Debug Port (Gỡ lỗi không dây)"
-                    tvAdbStatus.setTextColor(Color.parseColor("#F87171"))
-                    return@setOnClickListener
-                }
-
-                prefs.edit()
-                    .putString("key_adb_debug_port", debugPortStr)
-                    .putBoolean("key_adb_connected", true)
-                    .apply()
-
-                tvAdbStatus.text = "Trạng thái ADB: Đang kết nối 127.0.0.1:$debugPort..."
-                tvAdbStatus.setTextColor(Color.parseColor("#FBBF24"))
-
-                val intervalMs = MonitorPrefs.getPollIntervalMs(this@MainActivity)
-                AdbWirelessClient.connectShell(
-                    context = this@MainActivity,
-                    debugPort = debugPort,
-                    selfPackageName = packageName,
-                    periodMs = intervalMs
-                ) { ok, message ->
-                    runOnUiThread {
-                        tvAdbStatus.text = "Trạng thái ADB: $message"
-                        tvAdbStatus.setTextColor(
-                            Color.parseColor(if (ok) "#34D399" else "#F87171")
-                        )
-                    }
-                }
-            }
-        }
-
-        btnRow.addView(btnPair)
-        btnRow.addView(btnConnect)
-
-        section.addView(tvTitle)
-        section.addView(tvAdbStatus)
-        section.addView(inputRow)
-        section.addView(btnNotifHelper)
-        section.addView(btnRow)
-
-        return section
-    }
-
-    private fun updateUiState() {
-        val hasOverlayPerm = Settings.canDrawOverlays(this)
-        binding.tvPermissionStatus.text = if (hasOverlayPerm) {
-            "Trạng thái quyền Overlay: Đã cấp quyền"
-        } else {
-            "Trạng thái quyền Overlay: Chưa cấp quyền"
-        }
-
-        binding.btnToggleOverlay.text = if (OverlayMonitorService.isOverlayRunning) {
-            "Tắt Overlay"
-        } else {
-            "Bật Overlay"
-        }
-    }
-
-    private fun renderMetrics() {
-        val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
-        val showCpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_CPU, true)
-        val showGpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_GPU, true)
-        val showRam = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_RAM, true)
-        val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
-        val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
-
-        val showGauges = !isCompact
-        gaugeCpu?.visibility = if (showGauges && showCpu) View.VISIBLE else View.GONE
-        gaugeGpu?.visibility = if (showGauges && showGpu) View.VISIBLE else View.GONE
-        gaugeRam?.visibility = if (showGauges && showRam) View.VISIBLE else View.GONE
-
-        gaugeCpu?.setData(lastCpu, "#38BDF8", "CPU")
-        gaugeGpu?.setData(lastGpu ?: 0, "#A78BFA", "GPU")
-        gaugeRam?.setData(lastRam, "#34D399", "RAM")
-
-        val parts = mutableListOf<String>()
-        if (showFps) {
-            val fpsText = if (localFps > 0) "$localFps" else "--"
-            parts.add("FPS: $fpsText")
-        }
-        if (showCpu) {
-            parts.add("CPU: ${lastCpu}%")
-        }
-        if (showGpu) {
-            val gpuText = if (lastGpu != null) "${lastGpu}%" else "N/A"
-            parts.add("GPU: $gpuText")
-        }
-        if (showRam) {
-            val memDetail = if (lastRamTotalGb > 0f) {
-                " (${String.format("%.1f", lastRamUsedGb)}/${String.format("%.1f", lastRamTotalGb)}G)"
-            } else {
-                ""
-            }
-            parts.add("RAM: ${lastRam}%$memDetail")
-        }
-        if (showTemp) {
-            val tempText = if (lastTemp != null) String.format("%.1f°C", lastTemp) else "N/A"
-            parts.add("Temp: $tempText")
-        }
-
-        val summaryLine = if (parts.isEmpty()) {
-            "Đang ẩn tất cả chỉ số"
-        } else {
-            parts.joinToString(" | ")
-        }
-
-        binding.tvLiveMetrics.text = summaryLine
-        tvExtendedMetrics?.text = summaryLine
-
-        if (lastSource.isNotEmpty()) {
-            binding.tvSensorSource.text = "Nguồn dữ liệu: $lastSource"
-        }
-
-        if (lastZones.isNotEmpty()) {
-            tvThermalDump?.text = lastZones
-        }
-    }
-}
+            setPadding(dp(10), dp
