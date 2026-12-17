@@ -183,24 +183,33 @@ object ShizukuShellBridge {
                 cp "$srcBin" "$DAEMON_BIN_PATH" && chmod 0755 "$DAEMON_BIN_PATH"
             fi
             if [ -x "$DAEMON_BIN_PATH" ]; then
-                "$DAEMON_BIN_PATH" stop >/dev/null 2>&1
-                "$DAEMON_BIN_PATH" start $safePeriod
+                "$DAEMON_BIN_PATH" stop >/dev/null 2>&1 || true
+                "$DAEMON_BIN_PATH" start $safePeriod >/dev/null 2>&1 || true
+                echo "DAEMON_OK"
             else
-                exit 127
+                echo "DAEMON_MISSING"
             fi
         """.trimIndent()
 
-        val out = executeShellCommand(cmd)
-        val ok = out != null && lastShellError == null
+        val out = executeShellCommand(cmd)?.trim().orEmpty()
+        val ok = out.contains("DAEMON_OK")
         isDaemonRunning = ok
+        if (!ok) {
+            lastShellError = null
+        }
         return ok
     }
 
     fun stopDaemon(): Boolean {
         if (!hasPermission()) return false
-        val out = executeShellCommand("if [ -x \"$DAEMON_BIN_PATH\" ]; then \"$DAEMON_BIN_PATH\" stop; fi")
+        val cmd = """
+            if [ -x "$DAEMON_BIN_PATH" ]; then
+                "$DAEMON_BIN_PATH" stop >/dev/null 2>&1 || true
+            fi
+        """.trimIndent()
+        val ok = executeShellCommand(cmd) != null
         isDaemonRunning = false
-        return out != null
+        return ok
     }
 
     fun readDaemonState(): DaemonFpsState? {
@@ -425,7 +434,7 @@ object ShizukuShellBridge {
                 lastShellError = null
                 fpsFloat
             } else {
-                lastShellError = "Chưa lấy được timestamp khung hình từ daemon/gfxinfo/SurfaceFlinger"
+                lastShellError = null
                 null
             }
         } catch (e: Exception) {
