@@ -7,9 +7,6 @@ object SfDebugHelper {
 
     private const val TAG = "SF_DEBUG"
 
-    /**
-     * Chạy lệnh kiểm tra SurfaceFlinger có lọc gọn, chống tràn màn hình và ghi Logcat.
-     */
     fun runSafeSfCommand(
         rawCommand: String = "dumpsys SurfaceFlinger --latency",
         maxLines: Int = 25,
@@ -18,16 +15,13 @@ object SfDebugHelper {
         if (!ShizukuShellBridge.hasPermission()) {
             return "Chưa có quyền Shizuku hoặc dịch vụ chưa sẵn sàng."
         }
-
         val cmd = rawCommand.trim().ifEmpty { "dumpsys SurfaceFlinger --latency" }
         val output = ShizukuShellBridge.executeShellCommand(cmd)
             ?: return "Lỗi thực thi: ${ShizukuShellBridge.lastShellError ?: "không rõ"}"
-
         if (output.isBlank()) {
             return "Lệnh chạy xong nhưng trả về rỗng."
         }
 
-        // Ghi log đầy đủ ra Logcat theo từng đoạn để dễ đọc khi output dài
         logLongOutput(output)
 
         val formattedLines = output.lineSequence()
@@ -50,9 +44,6 @@ object SfDebugHelper {
         }
     }
 
-    /**
-     * Liệt kê nhanh tên các layer SurfaceFlinger đang có (giới hạn 25 dòng đầu).
-     */
     fun listLayersCompact(maxLines: Int = 25): String {
         return runSafeSfCommand(
             rawCommand = "dumpsys SurfaceFlinger --list",
