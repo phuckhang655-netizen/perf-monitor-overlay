@@ -137,11 +137,15 @@ object ShizukuShellBridge {
                     output.append(line).append('\n')
                 }
             }
+            val errText = BufferedReader(InputStreamReader(process.errorStream)).use { it.readText() }.trim()
             val exitCode = process.waitFor()
             if (exitCode != 0 && output.isEmpty()) {
-                val errText = BufferedReader(InputStreamReader(process.errorStream)).use { it.readText() }
-                lastShellError = "Shell exit=$exitCode: ${errText.trim()}"
+                lastShellError = "Shell exit=$exitCode: ${errText.ifEmpty { "lỗi không rõ" }}"
                 return null
+            }
+            if (output.isEmpty() && errText.isNotEmpty()) {
+                lastShellError = errText
+                return errText
             }
             lastShellError = null
             output.toString()
@@ -149,6 +153,22 @@ object ShizukuShellBridge {
             lastShellError = e.message ?: "Lỗi chạy lệnh qua Shizuku"
             null
         }
+    }
+
+    fun runDebugCommand(command: String, maxLines: Int = 20): String {
+        if (!hasPermission()) {
+            return "Chưa có quyền Shizuku hoặc dịch vụ chưa bật"
+        }
+        val raw = executeShellCommand(command)
+            ?: return "Lỗi thực thi: ${lastShellError ?: "không rõ"}"
+        if (raw.isBlank()) {
+            return "Lệnh chạy xong nhưng trả về rỗng"
+        }
+        return raw.lineSequence()
+            .map { it.trimEnd() }
+            .filter { it.isNotBlank() }
+            .take(maxLines)
+            .joinToString("\n")
     }
 
     fun startSamplingLoop(
@@ -174,35 +194,35 @@ object ShizukuShellBridge {
         pollTask = null
     }
 
-        fun sampleSurfaceFlingerFps(
-            selfPackageName: String,
-            executeShell: (String) -> String? = { cmd -> executeShellCommand(cmd) }
-        ): Float? {
-            if (!hasPermission()) return null
-            return try {
-                executeShell("dumpsys SurfaceFlinger --timestats -clear -enable") ?: run {
-                    lastShellError = "Lỗi bật timestats SurfaceFlinger"
-                    return null
-                }
-                Thread.sleep(700L)
-                val dump = executeShell("dumpsys SurfaceFlinger --timestats -dump")
-                if (dump.isNullOrBlank()) {
-                    lastShellError = "Dump SurfaceFlinger rỗng"
-                  return null
-                }
-                val parsed = SurfaceFlingerFpsReader.parseAverageFps(dump, selfPackageName)
-                if (parsed != null && parsed > 0f) {
-                    latestGameFps = parsed
-                    lastShellError = null
-                } else {
-                    lastShellError = "Không khớp dữ liệu FPS trong dump"
-                }
-                parsed
-            } catch (e: Exception) {
-                lastShellError = e.message ?: "Lỗi ngoại lệ khi đọc FPS"
-                null
+    fun sampleSurfaceFlingerFps(
+        selfPackageName: String,
+        executeShell: (String) -> String? = { cmd -> executeShellCommand(cmd) }
+    ): Float? {
+        if (!hasPermission()) return null
+        return try {
+            executeShell("dumpsys SurfaceFlinger --timestats -clear -enable") ?: run {
+                lastShellError = "Lỗi bật timestats SurfaceFlinger"
+                return null
             }
+            Thread.sleep(700L)
+            val dump = executeShell("dumpsys SurfaceFlinger --timestats -dump")
+            if (dump.isNullOrBlank()) {
+                lastShellError = "Dump SurfaceFlinger rỗng"
+                return null
+            }
+            val parsed = SurfaceFlingerFpsReader.parseAverageFps(dump, selfPackageName)
+            if (parsed != null && parsed > 0f) {
+                latestGameFps = parsed
+                lastShellError = null
+            } else {
+                lastShellError = "Không khớp dữ liệu FPS trong dump"
+            }
+            parsed
+        } catch (e: Exception) {
+            lastShellError = e.message ?: "Lỗi ngoại lệ khi đọc FPS"
+            null
         }
+    }
 
     fun runInBackground(block: () -> Unit) {
         ioExecutor.execute(block)
