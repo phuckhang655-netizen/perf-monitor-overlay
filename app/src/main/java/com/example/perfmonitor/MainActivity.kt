@@ -160,12 +160,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val serviceIntent = Intent(this, OverlayMonitorService::class.java).apply {
-                putExtra(
-                    OverlayMonitorService.EXTRA_PERIOD_MS,
-                    MonitorPrefs.getPollIntervalMs(this@MainActivity)
-                )
-            }
+            val serviceIntent = Intent(this, OverlayMonitorService::class.java)
             if (OverlayMonitorService.isOverlayRunning) {
                 stopService(serviceIntent)
             } else {
@@ -384,4 +379,348 @@ class MainActivity : AppCompatActivity() {
         val section = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = boxBg("#0E1626", "#25344F", 12)
-            setPadding(dp(10), dp
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val tvTitle = TextView(this).apply {
+            text = "Độ trễ cập nhật (8 mốc)"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val tvCurrent = TextView(this).apply {
+            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        header.addView(tvTitle)
+        header.addView(tvCurrent)
+        section.addView(header)
+
+        val buttons = mutableMapOf<Long, TextView>()
+
+        fun refreshSelection(selectedMs: Long) {
+            tvCurrent.text = "${selectedMs} ms"
+            buttons.forEach { (ms, btn) ->
+                val selected = ms == selectedMs
+                btn.setTextColor(
+                    if (selected) Color.parseColor("#06101D") else Color.parseColor("#CBD5E1")
+                )
+                btn.setTypeface(btn.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                btn.background = if (selected) {
+                    boxBg("#38BDF8", "#7DD3FC", 8)
+                } else {
+                    boxBg("#162136", "#2A3B5C", 8)
+                }
+            }
+        }
+
+        MonitorPrefs.POLL_INTERVAL_OPTIONS_MS.chunked(4).forEachIndexed { rowIdx, chunk ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(if (rowIdx == 0) 8 else 6)
+                }
+            }
+
+            chunk.forEachIndexed { colIdx, ms ->
+                val btn = TextView(this).apply {
+                    text = "${ms}ms"
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(7), 0, dp(7))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply {
+                        if (colIdx < chunk.lastIndex) rightMargin = dp(6)
+                    }
+                    setOnClickListener {
+                        MonitorPrefs.setPollIntervalMs(this@MainActivity, ms)
+                        refreshSelection(ms)
+                        if (ShizukuShellBridge.hasPermission()) {
+                            ShizukuShellBridge.startSamplingLoop(
+                                selfPackageName = packageName,
+                                periodMs = ms
+                            ) { fps ->
+                                if (fps != null && fps > 0f) {
+                                    localFps = fps.toInt()
+                                    renderMetrics()
+                                }
+                                refreshShizukuStatus()
+                            }
+                        }
+                        uiHandler.removeCallbacks(localPollRunnable)
+                        uiHandler.post(localPollRunnable)
+                    }
+                }
+                buttons[ms] = btn
+                row.addView(btn)
+            }
+
+            section.addView(row)
+        }
+
+        refreshSelection(MonitorPrefs.getPollIntervalMs(this))
+        return section
+    }
+
+    private fun buildShizukuSection(): LinearLayout {
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = boxBg("#0E1626", "#25344F", 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        val tvTitle = TextView(this).apply {
+            text = "Shizuku Shell (FPS SurfaceFlinger)"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        val tvStatus = TextView(this).apply {
+            text = "Trạng thái Shizuku: đang kiểm tra..."
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        tvShizukuStatus = tvStatus
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val btnRequestPerm = Button(this).apply {
+            text = "Xin quyền Shizuku"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#F8FAFC"))
+            background = boxBg("#172238", "#38BDF8", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                rightMargin = dp(6)
+            }
+            setOnClickListener {
+                tvStatus.text = "Trạng thái Shizuku: đang kiểm tra/xin quyền..."
+                tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                ShizukuShellBridge.requestPermissionIfNeeded { granted, message ->
+                    tvStatus.text = "Trạng thái Shizuku: $message"
+                    tvStatus.setTextColor(
+                        Color.parseColor(if (granted) "#34D399" else "#F87171")
+                    )
+                    if (granted) {
+                        startShizukuFpsLoop()
+                    }
+                    refreshShizukuStatus()
+                }
+            }
+        }
+
+        val btnToggleLoop = Button(this).apply {
+            text = "Bắt đầu đo FPS"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#06101D"))
+            background = boxBg("#38BDF8", "#7DD3FC", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            setOnClickListener {
+                if (!ShizukuShellBridge.hasPermission()) {
+                    ShizukuShellBridge.requestPermissionIfNeeded { granted, message ->
+                        tvStatus.text = "Trạng thái Shizuku: $message"
+                        tvStatus.setTextColor(
+                            Color.parseColor(if (granted) "#34D399" else "#F87171")
+                        )
+                        if (granted) {
+                            startShizukuFpsLoop()
+                        }
+                        refreshShizukuStatus()
+                    }
+                    return@setOnClickListener
+                }
+                startShizukuFpsLoop()
+            }
+        }
+        btnToggleShizukuSampling = btnToggleLoop
+
+        btnRow.addView(btnRequestPerm)
+        btnRow.addView(btnToggleLoop)
+
+        section.addView(tvTitle)
+        section.addView(tvStatus)
+        section.addView(btnRow)
+
+        return section
+    }
+
+    private fun startShizukuFpsLoop() {
+        val intervalMs = MonitorPrefs.getPollIntervalMs(this)
+        ShizukuShellBridge.startSamplingLoop(
+            selfPackageName = packageName,
+            periodMs = intervalMs
+        ) { fps ->
+            if (fps != null && fps > 0f) {
+                localFps = fps.toInt()
+                renderMetrics()
+            }
+            refreshShizukuStatus()
+        }
+        refreshShizukuStatus()
+    }
+
+    private fun refreshShizukuStatus() {
+        val tvStatus = tvShizukuStatus ?: return
+        val ready = ShizukuShellBridge.isServiceReady()
+        val granted = ShizukuShellBridge.hasPermission()
+        val fps = ShizukuShellBridge.latestGameFps
+        val err = ShizukuShellBridge.lastShellError
+
+        when {
+            !ready -> {
+                tvStatus.text = "Trạng thái Shizuku: Dịch vụ chưa chạy (mở app Shizuku để bật)"
+                tvStatus.setTextColor(Color.parseColor("#F87171"))
+            }
+            !granted -> {
+                tvStatus.text = "Trạng thái Shizuku: Đã kết nối dịch vụ, chưa cấp quyền"
+                tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+            }
+            err != null && fps == null -> {
+                tvStatus.text = "Trạng thái Shizuku: Đã cấp quyền ($err)"
+                tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+            }
+            fps != null && fps > 0f -> {
+                val formatted = String.format(Locale.US, "%.1f", fps)
+                tvStatus.text = "Trạng thái Shizuku: Sẵn sàng • SurfaceFlinger $formatted FPS"
+                tvStatus.setTextColor(Color.parseColor("#34D399"))
+            }
+            else -> {
+                tvStatus.text = "Trạng thái Shizuku: Đã cấp quyền • đang lấy mẫu SurfaceFlinger..."
+                tvStatus.setTextColor(Color.parseColor("#38BDF8"))
+            }
+        }
+
+        btnToggleShizukuSampling?.text = if (ready && granted) {
+            "Đo lại FPS"
+        } else {
+            "Bắt đầu đo FPS"
+        }
+    }
+
+    private fun updateUiState() {
+        val hasOverlayPerm = Settings.canDrawOverlays(this)
+        binding.tvPermissionStatus.text = if (hasOverlayPerm) {
+            "Trạng thái quyền Overlay: Đã cấp quyền"
+        } else {
+            "Trạng thái quyền Overlay: Chưa cấp quyền"
+        }
+
+        binding.btnToggleOverlay.text = if (OverlayMonitorService.isOverlayRunning) {
+            "Tắt Overlay"
+        } else {
+            "Bật Overlay"
+        }
+
+        refreshShizukuStatus()
+    }
+
+    private fun renderMetrics() {
+        val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
+        val showCpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_CPU, true)
+        val showGpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_GPU, true)
+        val showRam = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_RAM, true)
+        val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
+        val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
+
+        val showGauges = !isCompact
+        gaugeCpu?.visibility = if (showGauges && showCpu) View.VISIBLE else View.GONE
+        gaugeGpu?.visibility = if (showGauges && showGpu) View.VISIBLE else View.GONE
+        gaugeRam?.visibility = if (showGauges && showRam) View.VISIBLE else View.GONE
+
+        gaugeCpu?.setData(lastCpu, "#38BDF8", "CPU")
+        gaugeGpu?.setData(lastGpu ?: 0, "#A78BFA", "GPU")
+        gaugeRam?.setData(lastRam, "#34D399", "RAM")
+
+        val parts = mutableListOf<String>()
+        if (showFps) {
+            val fpsText = if (localFps > 0) "$localFps" else "--"
+            parts.add("FPS: $fpsText")
+        }
+        if (showCpu) {
+            parts.add("CPU: ${lastCpu}%")
+        }
+        if (showGpu) {
+            val gpuText = if (lastGpu != null) "${lastGpu}%" else "N/A"
+            parts.add("GPU: $gpuText")
+        }
+        if (showRam) {
+            val memDetail = if (lastRamTotalGb > 0f) {
+                " (${String.format("%.1f", lastRamUsedGb)}/${String.format("%.1f", lastRamTotalGb)}G)"
+            } else {
+                ""
+            }
+            parts.add("RAM: ${lastRam}%$memDetail")
+        }
+        if (showTemp) {
+            val tempText = if (lastTemp != null) String.format("%.1f°C", lastTemp) else "N/A"
+            parts.add("Temp: $tempText")
+        }
+
+        val summaryLine = if (parts.isEmpty()) {
+            "Đang ẩn tất cả chỉ số"
+        } else {
+            parts.joinToString(" | ")
+        }
+
+        binding.tvLiveMetrics.text = summaryLine
+        tvExtendedMetrics?.text = summaryLine
+
+        if (lastSource.isNotEmpty()) {
+            binding.tvSensorSource.text = "Nguồn dữ liệu: $lastSource"
+        }
+
+        if (lastZones.isNotEmpty()) {
+            tvThermalDump?.text = lastZones
+        }
+    }
+}
