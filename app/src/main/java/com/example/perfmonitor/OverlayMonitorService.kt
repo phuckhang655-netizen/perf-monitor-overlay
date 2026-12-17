@@ -243,4 +243,243 @@ class OverlayMonitorService : Service() {
         if (tvFps != null) topRow.addView(tvFps)
         if (tvTemp != null) topRow.addView(tvTemp)
 
-        val
+        val gRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6f), 0, 0)
+        }
+
+        val gCpu = CircularPercentView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(46f), dp(46f)).apply {
+                setMargins(dp(3f), 0, dp(3f), 0)
+            }
+        }
+        val gGpu = CircularPercentView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(46f), dp(46f)).apply {
+                setMargins(dp(3f), 0, dp(3f), 0)
+            }
+        }
+        val gRam = CircularPercentView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(46f), dp(46f)).apply {
+                setMargins(dp(3f), 0, dp(3f), 0)
+            }
+        }
+
+        gRow.addView(gCpu)
+        gRow.addView(gGpu)
+        gRow.addView(gRam)
+
+        val ramSub = TextView(this).apply {
+            textSize = 10f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(3f), 0, 0)
+        }
+
+        rootCard.addView(topRow)
+        rootCard.addView(gRow)
+        rootCard.addView(ramSub)
+
+        topPillBar = topRow
+        gaugesRow = gRow
+        hudGaugeCpu = gCpu
+        hudGaugeGpu = gGpu
+        hudGaugeRam = gRam
+        tvRamDetail = ramSub
+
+        return rootCard
+    }
+
+    private fun refreshTopBarVisibility() {
+        val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
+        val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
+        val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
+        topPillBar?.visibility = if (isCompact || showFps || showTemp) View.VISIBLE else View.GONE
+    }
+
+    private fun attachOverlayWindow() {
+        val rawInflated = LayoutInflater.from(this).inflate(R.layout.overlay_hud, null)
+        val view = buildSleekHudLayout(rawInflated)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(12f)
+            y = dp(72f)
+        }
+
+        val doubleTapDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    val currentCompact = MonitorPrefs.isEnabled(
+                        this@OverlayMonitorService,
+                        MonitorPrefs.KEY_COMPACT_HUD,
+                        false
+                    )
+                    val nextCompact = !currentCompact
+                    MonitorPrefs.setEnabled(
+                        this@OverlayMonitorService,
+                        MonitorPrefs.KEY_COMPACT_HUD,
+                        nextCompact
+                    )
+                    updateHudViews(
+                        fps = currentFps,
+                        cpu = lastCpu,
+                        gpu = lastGpu,
+                        ram = lastRam,
+                        ramUsedGb = lastRamUsedGb,
+                        ramTotalGb = lastRamTotalGb,
+                        tempC = lastTempC
+                    )
+                    return true
+                }
+            }
+        )
+
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var isDragging = false
+        val touchSlop = dp(8f)
+
+        view.setOnTouchListener { _, event ->
+            doubleTapDetector.onTouchEvent(event)
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - initialTouchX).toInt()
+                    val dy = (event.rawY - initialTouchY).toInt()
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        params.x = initialX + dx
+                        params.y = initialY + dy
+                        windowManager.updateViewLayout(view, params)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+
+        windowManager.addView(view, params)
+        overlayView = view
+        layoutParams = params
+    }
+
+    private fun updateHudViews(
+        fps: Int,
+        cpu: Int,
+        gpu: Int?,
+        ram: Int,
+        ramUsedGb: Float,
+        ramTotalGb: Float,
+        tempC: Float?
+    ) {
+        val view = overlayView ?: return
+        val isCompact = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_COMPACT_HUD, false)
+        val tvFps = view.findViewById<TextView>(R.id.tvHudFps)
+        val tvTemp = view.findViewById<TextView>(R.id.tvHudTemp)
+
+        val showFps = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_FPS, true)
+        val showCpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_CPU, true)
+        val showGpu = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_GPU, true)
+        val showRam = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_RAM, true)
+        val showTemp = MonitorPrefs.isEnabled(this, MonitorPrefs.KEY_TEMP, true)
+
+        tvFps?.visibility = if (showFps || (isCompact && !showTemp)) View.VISIBLE else View.GONE
+        tvTemp?.visibility = if (showTemp) View.VISIBLE else View.GONE
+        refreshTopBarVisibility()
+
+        val showGauges = !isCompact
+        hudGaugeCpu?.visibility = if (showGauges && showCpu) View.VISIBLE else View.GONE
+        hudGaugeGpu?.visibility = if (showGauges && showGpu) View.VISIBLE else View.GONE
+        hudGaugeRam?.visibility = if (showGauges && showRam) View.VISIBLE else View.GONE
+        gaugesRow?.visibility = if (showGauges && (showCpu || showGpu || showRam)) View.VISIBLE else View.GONE
+
+        tvFps?.text = if (fps > 0) "$fps FPS" else "-- FPS"
+        tvTemp?.text = if (tempC != null) {
+            String.format("%.1f°C", tempC)
+        } else {
+            "--°C"
+        }
+
+        hudGaugeCpu?.setData(cpu, "#38BDF8", "CPU")
+        hudGaugeGpu?.setData(gpu ?: 0, "#A78BFA", "GPU")
+        hudGaugeRam?.setData(ram, "#34D399", "RAM")
+
+        if (!isCompact && showRam && ramTotalGb > 0f) {
+            tvRamDetail?.visibility = View.VISIBLE
+            tvRamDetail?.text = "RAM ${String.format("%.1f", ramUsedGb)}/${String.format("%.1f", ramTotalGb)} GB"
+        } else {
+            tvRamDetail?.visibility = View.GONE
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.overlay_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Perf Monitor đang chạy")
+            .setContentText("Đang đo FPS, CPU, GPU, RAM và nhiệt độ")
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onDestroy() {
+        isOverlayRunning = false
+        mainHandler.removeCallbacks(pollRunnable)
+        fpsSampler.stop()
+        ShizukuShellBridge.stopSamplingLoop()
+        ShizukuShellBridge.unregisterListeners()
+        overlayView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        overlayView = null
+        topPillBar = null
+        gaugesRow = null
+        hudGaugeCpu = null
+        hudGaugeGpu = null
+        hudGaugeRam = null
+        tvRamDetail = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
