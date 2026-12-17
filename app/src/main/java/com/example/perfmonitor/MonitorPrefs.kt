@@ -3,6 +3,7 @@ package com.example.perfmonitor
 import android.content.Context
 
 object MonitorPrefs {
+
     private const val PREFS_NAME = "perf_monitor_prefs"
 
     const val KEY_FPS = "key_fps"
@@ -12,10 +13,7 @@ object MonitorPrefs {
     const val KEY_TEMP = "key_temp"
     const val KEY_POLL_INTERVAL_MS = "key_poll_interval_ms"
     const val KEY_COMPACT_HUD = "key_compact_hud"
-    const val KEY_ADB_PAIR_PORT = "key_adb_pair_port"
-    const val KEY_ADB_DEBUG_PORT = "key_adb_debug_port"
-    const val KEY_ADB_CONNECTED = "key_adb_connected"
-    
+
     const val DEFAULT_POLL_INTERVAL_MS = 1000L
 
     val POLL_INTERVAL_OPTIONS_MS: List<Long> = listOf(
