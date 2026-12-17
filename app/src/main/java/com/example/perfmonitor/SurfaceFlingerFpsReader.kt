@@ -2,24 +2,31 @@ package com.example.perfmonitor
 
 object SurfaceFlingerFpsReader {
 
-    fun parseAverageFps(dumpText: String, selfPackageName: String = "com.example.perfmonitor"): Float? {
+    fun parseAverageFps(
+        dumpText: String,
+        selfPackageName: String = "com.example.perfmonitor"
+    ): Float? {
         if (dumpText.isBlank()) return null
 
-        val lines = dumpText.lines()
         var currentLayerName: String? = null
         var currentTotalFrames = 0L
         var currentAverageFps: Float? = null
+
         var bestFps: Float? = null
         var bestFrames = 0L
 
         fun commitBlock() {
-            val layer = currentLayerName ?: return
+            val layer = currentLayerName?.trim().orEmpty()
             val frames = currentTotalFrames
             val fps = currentAverageFps
+
+            if (layer.isEmpty() || fps == null || !fps.isFinite()) return
+
             val isSelfOverlay = layer.contains(selfPackageName, ignoreCase = true) ||
                 layer.contains("OverlayMonitorService", ignoreCase = true)
 
-            if (!isSelfOverlay && frames > 0L && fps != null && fps > 0f && fps <= 240f) {
+            val isValidFps = fps > 0f && fps <= 240f
+            if (!isSelfOverlay && isValidFps && frames > 0L) {
                 if (frames >= bestFrames) {
                     bestFrames = frames
                     bestFps = fps
@@ -27,21 +34,25 @@ object SurfaceFlingerFpsReader {
             }
         }
 
-        for (rawLine in lines) {
+        for (rawLine in dumpText.lineSequence()) {
             val line = rawLine.trim()
-            if (line.startsWith("name =")) {
-                commitBlock()
-                currentLayerName = line.substringAfter("name =").trim()
-                currentTotalFrames = 0L
-                currentAverageFps = null
-            } else if (line.startsWith("totalFrames =")) {
-                currentTotalFrames = line.substringAfter("totalFrames =")
-                    .trim()
-                    .toLongOrNull() ?: 0L
-            } else if (line.startsWith("averageFPS =")) {
-                currentAverageFps = line.substringAfter("averageFPS =")
-                    .trim()
-                    .toFloatOrNull()
+            if (line.isEmpty()) continue
+
+            when {
+                line.startsWith("name") && line.contains("=") -> {
+                    commitBlock()
+                    currentLayerName = line.substringAfter("=").trim()
+                    currentTotalFrames = 0L
+                    currentAverageFps = null
+                }
+                line.startsWith("totalFrames") && line.contains("=") -> {
+                    val valueStr = line.substringAfter("=").trim()
+                    currentTotalFrames = valueStr.toLongOrNull() ?: 0L
+                }
+                line.startsWith("averageFPS") && line.contains("=") -> {
+                    val valueStr = line.substringAfter("=").trim()
+                    currentAverageFps = valueStr.toFloatOrNull()
+                }
             }
         }
         commitBlock()
