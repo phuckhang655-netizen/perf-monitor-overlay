@@ -627,7 +627,7 @@ class MainActivity : AppCompatActivity() {
                     val output = SfDebugHelper.runSafeSfCommand(
                         rawCommand = DEBUG_SHELL_COMMAND,
                         maxLines = 25,
-                        maxCharsPerLine = 120
+                        maxCharsPerLine = 220
                     )
                     runOnUiThread {
                         tvThermalDump?.text = output
