@@ -239,6 +239,22 @@ object ShizukuShellBridge {
         return detected
     }
 
+    private fun extractCleanLayerName(rawLine: String): String {
+        val trimmed = rawLine.trim()
+        val insideBraces = if (trimmed.startsWith("RequestedLayerState{") && trimmed.endsWith("}")) {
+            trimmed.removePrefix("RequestedLayerState{").removeSuffix("}")
+        } else {
+            trimmed
+        }
+        val hashIdx = insideBraces.lastIndexOf('#')
+        val baseName = if (hashIdx > 0) {
+            insideBraces.substring(0, hashIdx)
+        } else {
+            insideBraces
+        }
+        return baseName.trim()
+    }
+
     private fun resolveTargetLayer(pkg: String): String? {
         val now = System.currentTimeMillis()
         val cached = cachedTargetLayer
@@ -247,22 +263,23 @@ object ShizukuShellBridge {
         }
 
         val listOut = executeShellCommand("dumpsys SurfaceFlinger --list") ?: return cached
-        val layers = listOut.lineSequence()
-            .map { it.trim() }
+        val cleanLayers = listOut.lineSequence()
+            .map { extractCleanLayerName(it) }
             .filter { it.isNotEmpty() }
             .toList()
-        if (layers.isEmpty()) return cached
+        if (cleanLayers.isEmpty()) return cached
 
-        val matchedPkg = layers.lastOrNull { line ->
-            line.contains(pkg, ignoreCase = true) && !line.contains("perfmonitor", ignoreCase = true)
+        val matchedPkg = cleanLayers.lastOrNull { name ->
+            name.contains(pkg, ignoreCase = true) && !name.contains("perfmonitor", ignoreCase = true)
         }
-        val selected = matchedPkg ?: layers.lastOrNull { line ->
-            !line.contains("StatusBar", ignoreCase = true) &&
-                !line.contains("NavigationBar", ignoreCase = true) &&
-                !line.contains("perfmonitor", ignoreCase = true) &&
-                (line.contains("BLAST", ignoreCase = true) ||
-                    line.contains("SurfaceView", ignoreCase = true) ||
-                    line.contains("/", ignoreCase = true))
+
+        val selected = matchedPkg ?: cleanLayers.lastOrNull { name ->
+            !name.contains("StatusBar", ignoreCase = true) &&
+                !name.contains("NavigationBar", ignoreCase = true) &&
+                !name.contains("perfmonitor", ignoreCase = true) &&
+                !name.contains("WallpaperWindowToken", ignoreCase = true) &&
+                !name.contains("InputMethod", ignoreCase = true) &&
+                name.contains("/")
         }
 
         if (selected != null) {
