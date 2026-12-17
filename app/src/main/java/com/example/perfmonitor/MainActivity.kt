@@ -18,10 +18,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import com.example.perfmonitor.databinding.ActivityMainBinding
+import com.example.perfmonitor.fps.SfDebugHelper
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -30,7 +32,7 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_RAM = "extra_ram"
         const val EXTRA_RAM_USED_GB = "extra_ram_used_gb"
         const val EXTRA_RAM_TOTAL_GB = "extra_ram_total_gb"
-        private const val DEBUG_SHELL_COMMAND = "dumpsys SurfaceFlinger --timestats -dump"
+        private const val DEBUG_SHELL_COMMAND = "dumpsys SurfaceFlinger --latency"
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -46,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private var gaugeRam: CircularPercentView? = null
     private var tvExtendedMetrics: TextView? = null
     private var tvThermalDump: TextView? = null
+    private var isShowingSfDump = false
 
     private var localFps = 0
     private var lastCpu = 0
@@ -360,14 +363,33 @@ class MainActivity : AppCompatActivity() {
         panel.addView(buildPollIntervalSection())
         panel.addView(buildShizukuSection())
 
-        val dumpView = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(dp(16), dp(8), dp(16), dp(24))
+        val dumpScrollView = ScrollView(this).apply {
+            background = boxBg("#0B1220", "#1E293B", 10)
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(210)
+            ).apply {
+                setMargins(dp(12), dp(8), dp(12), dp(20))
+            }
         }
 
+        val dumpView = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextIsSelectable(true)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        dumpScrollView.addView(dumpView)
+
         targetGroup.addView(panel)
-        targetGroup.addView(dumpView)
+        targetGroup.addView(dumpScrollView)
 
         gaugeCpu = cpuView
         gaugeGpu = gpuView
@@ -598,11 +620,13 @@ class MainActivity : AppCompatActivity() {
                 topMargin = dp(8)
             }
             setOnClickListener {
+                isShowingSfDump = true
                 tvThermalDump?.text = "Đang chạy lệnh: $DEBUG_SHELL_COMMAND ..."
                 ShizukuShellBridge.runInBackground {
-                    val output = ShizukuShellBridge.runDebugCommand(
-                        command = DEBUG_SHELL_COMMAND,
-                        maxLines = 25
+                    val output = SfDebugHelper.runSafeSfCommand(
+                        rawCommand = DEBUG_SHELL_COMMAND,
+                        maxLines = 25,
+                        maxCharsPerLine = 120
                     )
                     runOnUiThread {
                         tvThermalDump?.text = output
@@ -747,7 +771,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvSensorSource.text = "Nguồn dữ liệu: $lastSource"
         }
 
-        if (lastZones.isNotEmpty()) {
+        if (!isShowingSfDump && lastZones.isNotEmpty()) {
             tvThermalDump?.text = lastZones
         }
     }
