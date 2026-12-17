@@ -70,16 +70,27 @@ class OverlayMonitorService : Service() {
     private var lastTempC: Float? = null
 
     private fun resolveActiveFps(fallbackFps: Int): Int {
-        val adbFps = AdbWirelessClient.latestGameFps
-        if (AdbWirelessClient.isConnected && adbFps != null && adbFps > 0f) {
-            return adbFps.roundToInt()
+        val shizukuFps = ShizukuShellBridge.latestGameFps
+        if (ShizukuShellBridge.hasPermission() && shizukuFps != null && shizukuFps > 0f) {
+            return shizukuFps.roundToInt()
         }
         return fallbackFps
+    }
+
+    private fun ensureShizukuSamplingStarted(intervalMs: Long) {
+        if (ShizukuShellBridge.hasPermission()) {
+            ShizukuShellBridge.startSamplingLoop(
+                selfPackageName = packageName,
+                periodMs = intervalMs
+            )
+        }
     }
 
     private val pollRunnable = object : Runnable {
         override fun run() {
             val intervalMs = MonitorPrefs.getPollIntervalMs(this@OverlayMonitorService)
+            ensureShizukuSamplingStarted(intervalMs)
+
             val snap = telemetryReader.readSnapshot()
             lastCpu = snap.cpuPercent
             lastGpu = snap.gpuPercent
@@ -91,8 +102,10 @@ class OverlayMonitorService : Service() {
             val effectiveFps = resolveActiveFps(currentFps)
             currentFps = effectiveFps
 
-            val sourceLabel = if (AdbWirelessClient.isConnected && AdbWirelessClient.latestGameFps != null) {
-                "${snap.sourceSummary} + ADB SurfaceFlinger"
+            val hasShizukuFps = ShizukuShellBridge.hasPermission() &&
+                (ShizukuShellBridge.latestGameFps ?: 0f) > 0f
+            val sourceLabel = if (hasShizukuFps) {
+                "${snap.sourceSummary} + Shizuku SurfaceFlinger"
             } else {
                 snap.sourceSummary
             }
@@ -131,6 +144,7 @@ class OverlayMonitorService : Service() {
             return
         }
 
+        ShizukuShellBridge.registerListeners()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
 
@@ -149,6 +163,7 @@ class OverlayMonitorService : Service() {
         }
 
         attachOverlayWindow()
+        ensureShizukuSamplingStarted(MonitorPrefs.getPollIntervalMs(this))
         fpsSampler.start()
         isOverlayRunning = true
         mainHandler.post(pollRunnable)
@@ -444,7 +459,8 @@ class OverlayMonitorService : Service() {
         isOverlayRunning = false
         mainHandler.removeCallbacks(pollRunnable)
         fpsSampler.stop()
-        AdbWirelessClient.disconnect()
+        ShizukuShellBridge.stopSamplingLoop()
+        ShizukuShellBridge.unregisterListeners()
         overlayView?.let {
             try {
                 windowManager.removeView(it)
