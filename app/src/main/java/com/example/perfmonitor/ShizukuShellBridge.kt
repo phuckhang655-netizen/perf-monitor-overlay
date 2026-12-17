@@ -3,6 +3,9 @@ package com.example.perfmonitor
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import com.example.perfmonitor.fps.FpsMonitorEngine
+import com.example.perfmonitor.fps.FpsSample
+import kotlinx.coroutines.runBlocking
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -26,8 +29,26 @@ object ShizukuShellBridge {
         private set
 
     @Volatile
+    var latestSample: FpsSample? = null
+        private set
+
+    @Volatile
     var lastShellError: String? = null
         private set
+
+    @Volatile
+    private var cachedForegroundPkg: String? = null
+
+    @Volatile
+    private var lastPkgCheckMs: Long = 0L
+
+    private val fpsEngine = FpsMonitorEngine(
+        runShell = { cmd -> executeShellCommand(cmd).orEmpty() },
+        getForegroundPackage = { resolveForegroundPackage() },
+        cacheTtlMs = 450L,
+        commandTimeoutMs = 1200L,
+        vsyncBudgetMs = 16.67
+    )
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         lastShellError = null
@@ -35,6 +56,7 @@ object ShizukuShellBridge {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         stopSamplingLoop()
+        fpsEngine.reset()
         lastShellError = "Dịch vụ Shizuku đã dừng"
     }
 
@@ -171,6 +193,27 @@ object ShizukuShellBridge {
             .joinToString("\n")
     }
 
+    private fun resolveForegroundPackage(selfPackageName: String = "com.example.perfmonitor"): String? {
+        val now = System.currentTimeMillis()
+        val cached = cachedForegroundPkg
+        if (cached != null && (now - lastPkgCheckMs) < 1200L) {
+            return cached
+        }
+        val dump = executeShellCommand("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'")
+            ?: return cached
+        val pkgRegex = Regex("([a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+)/")
+        val matches = pkgRegex.findAll(dump)
+            .map { it.groupValues[1] }
+            .filter { it != selfPackageName && it != "com.android.systemui" }
+            .toList()
+        val detected = matches.lastOrNull() ?: matches.firstOrNull() ?: cached
+        if (detected != null) {
+            cachedForegroundPkg = detected
+            lastPkgCheckMs = now
+        }
+        return detected
+    }
+
     fun startSamplingLoop(
         selfPackageName: String = "com.example.perfmonitor",
         periodMs: Long = 1000L,
@@ -180,9 +223,7 @@ object ShizukuShellBridge {
         val safePeriod = periodMs.coerceAtLeast(650L)
         pollTask = scheduler.scheduleWithFixedDelay({
             if (!hasPermission()) return@scheduleWithFixedDelay
-            val fps = sampleSurfaceFlingerFps(selfPackageName) { cmd ->
-                executeShellCommand(cmd)
-            }
+            val fps = sampleSurfaceFlingerFps(selfPackageName)
             if (onFpsUpdated != null) {
                 mainHandler.post { onFpsUpdated(fps) }
             }
@@ -195,29 +236,24 @@ object ShizukuShellBridge {
     }
 
     fun sampleSurfaceFlingerFps(
-        selfPackageName: String,
-        executeShell: (String) -> String? = { cmd -> executeShellCommand(cmd) }
+        selfPackageName: String = "com.example.perfmonitor",
+        executeShell: ((String) -> String?)? = null
     ): Float? {
         if (!hasPermission()) return null
         return try {
-            executeShell("dumpsys SurfaceFlinger --timestats -clear -enable") ?: run {
-                lastShellError = "Lỗi bật timestats SurfaceFlinger"
-                return null
+            val sample = runBlocking {
+                fpsEngine.sampleFps(forceRefresh = false)
             }
-            Thread.sleep(700L)
-            val dump = executeShell("dumpsys SurfaceFlinger --timestats -dump")
-            if (dump.isNullOrBlank()) {
-                lastShellError = "Dump SurfaceFlinger rỗng"
-                return null
-            }
-            val parsed = SurfaceFlingerFpsReader.parseAverageFps(dump, selfPackageName)
-            if (parsed != null && parsed > 0f) {
-                latestGameFps = parsed
+            if (sample != null && sample.fps > 0.0) {
+                latestSample = sample
+                val fpsFloat = sample.fps.toFloat()
+                latestGameFps = fpsFloat
                 lastShellError = null
+                fpsFloat
             } else {
-                lastShellError = "Không khớp dữ liệu FPS trong dump"
+                lastShellError = "Chưa lấy được timestamp khung hình từ gfxinfo/SurfaceFlinger"
+                null
             }
-            parsed
         } catch (e: Exception) {
             lastShellError = e.message ?: "Lỗi ngoại lệ khi đọc FPS"
             null
