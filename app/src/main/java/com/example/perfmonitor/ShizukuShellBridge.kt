@@ -52,9 +52,22 @@ object ShizukuShellBridge {
     private var lastLayerCheckMs: Long = 0L
 
     private val fpsEngine = FpsMonitorEngine(
-        runShell = { cmd -> executeShellCommand(cmd).orEmpty() },
+        runShell = { cmd ->
+            val actualCmd = if (cmd == "dumpsys SurfaceFlinger --latency") {
+                val pkg = resolveForegroundPackage()
+                val layer = if (pkg != null) resolveTargetLayer(pkg) else null
+                if (!layer.isNullOrBlank()) {
+                    val escaped = layer.replace("\"", "\\\"")
+                    "dumpsys SurfaceFlinger --latency \"$escaped\""
+                } else {
+                    cmd
+                }
+            } else {
+                cmd
+            }
+            executeShellCommand(actualCmd).orEmpty()
+        },
         getForegroundPackage = { resolveForegroundPackage() },
-        getTargetLayer = { pkg -> resolveTargetLayer(pkg) },
         cacheTtlMs = 450L,
         commandTimeoutMs = 1200L,
         vsyncBudgetMs = 16.67
