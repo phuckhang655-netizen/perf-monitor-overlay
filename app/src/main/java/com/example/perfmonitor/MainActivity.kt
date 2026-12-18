@@ -375,7 +375,16 @@ class MainActivity : AppCompatActivity() {
         val dumpView = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#CBD5E1"))
-            setTextIsSelectable(true)
+            // Not selectable on purpose: a focusable TextView that is re-written every poll makes the
+            // outer ScrollView jump back to it. Long-press copies the log instead.
+            isFocusable = false
+            isFocusableInTouchMode = false
+            setOnLongClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("perf-monitor log", text))
+                android.widget.Toast.makeText(this@MainActivity, "Đã sao chép log", android.widget.Toast.LENGTH_SHORT).show()
+                true
+            }
             setPadding(dp(10), dp(10), dp(10), dp(10))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
