@@ -52,6 +52,19 @@ object ShizukuShellBridge {
         private set
 
     @Volatile
+    var daemonNote: String = ""
+        private set
+
+    @Volatile
+    private var latencyLayer: String? = null
+
+    @Volatile
+    private var latencyPkg: String? = null
+
+    @Volatile
+    private var latencyProbeMs: Long = 0L
+
+    @Volatile
     private var cachedForegroundPkg: String? = null
 
     @Volatile
@@ -68,22 +81,16 @@ object ShizukuShellBridge {
 
     private val fpsEngine = FpsMonitorEngine(
         runShell = { cmd ->
-            val actualCmd = if (cmd == "dumpsys SurfaceFlinger --latency") {
+            if (cmd == "dumpsys SurfaceFlinger --latency") {
                 val pkg = resolveForegroundPackage()
-                val layer = if (pkg != null) resolveTargetLayer(pkg) else null
-                if (!layer.isNullOrBlank()) {
-                    "dumpsys SurfaceFlinger --latency " + shellQuote(layer)
-                } else {
-                    cmd
-                }
+                (if (pkg != null) bestLatencyOutput(pkg) else null).orEmpty()
             } else {
-                cmd
+                executeShellCommand(cmd).orEmpty()
             }
-            executeShellCommand(actualCmd).orEmpty()
         },
         getForegroundPackage = { resolveForegroundPackage() },
         cacheTtlMs = 450L,
-        commandTimeoutMs = 1200L,
+        commandTimeoutMs = 4000L,
         vsyncBudgetMs = 16.67
     )
 
@@ -181,11 +188,14 @@ object ShizukuShellBridge {
         val cmd = """
             if [ -f "$srcBin" ]; then
                 cp "$srcBin" "$DAEMON_BIN_PATH" && chmod 0755 "$DAEMON_BIN_PATH"
+            else
+                echo "NO_LIB"
             fi
             if [ -x "$DAEMON_BIN_PATH" ]; then
                 "$DAEMON_BIN_PATH" stop >/dev/null 2>&1 || true
                 "$DAEMON_BIN_PATH" start $safePeriod >/dev/null 2>&1 || true
-                echo "DAEMON_OK"
+                sleep 0.5
+                if "$DAEMON_BIN_PATH" status >/dev/null 2>&1; then echo "DAEMON_OK"; else echo "DAEMON_FAIL"; fi
             else
                 echo "DAEMON_MISSING"
             fi
@@ -193,6 +203,7 @@ object ShizukuShellBridge {
 
         val out = executeShellCommand(cmd)?.trim().orEmpty()
         val ok = out.contains("DAEMON_OK")
+        daemonNote = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(",")
         isDaemonRunning = ok
         if (!ok) {
             lastShellError = null
@@ -325,13 +336,18 @@ object ShizukuShellBridge {
         if (cached != null && (now - lastPkgCheckMs) < 1200L) {
             return cached
         }
-        val dump = executeShellCommand("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'")
-            ?: return cached
         val pkgRegex = Regex("([a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+)/")
-        val matches = pkgRegex.findAll(dump)
-            .map { it.groupValues[1] }
-            .filter { it != selfPackageName && it != "com.android.systemui" }
-            .toList()
+        fun scan(cmd: String): List<String> {
+            val dump = executeShellCommand(cmd) ?: return emptyList()
+            return pkgRegex.findAll(dump)
+                .map { it.groupValues[1] }
+                .filter { it != selfPackageName && it != "com.android.systemui" }
+                .toList()
+        }
+        var matches = scan("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'")
+        if (matches.isEmpty()) {
+            matches = scan("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'")
+        }
         val detected = matches.lastOrNull() ?: matches.firstOrNull() ?: cached
         if (detected != null) {
             cachedForegroundPkg = detected
@@ -352,6 +368,101 @@ object ShizukuShellBridge {
     }
 
     private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+    private fun lastPresentTimestamp(out: String): Long {
+        var best = 0L
+        out.lineSequence().drop(1).forEach { line ->
+            val p = line.trim().split(Regex("\\s+"))
+            if (p.size >= 3) {
+                val t = p[1].toLongOrNull()
+                if (t != null && t > 0L && t != Long.MAX_VALUE && t > best) best = t
+            }
+        }
+        return best
+    }
+
+    /**
+     * `--latency` output of the layer of [pkg] that is actually presenting frames. Games draw on a
+     * SurfaceView/BLAST layer, not on the window layer, so every candidate is probed.
+     */
+    private fun bestLatencyOutput(pkg: String): String? {
+        val now = System.currentTimeMillis()
+        val cached = latencyLayer
+        if (cached != null && latencyPkg == pkg && now - latencyProbeMs < 5000L) {
+            val out = executeShellCommand("dumpsys SurfaceFlinger --latency " + shellQuote(cached))
+            if (out != null && lastPresentTimestamp(out) > 0L) return out
+        }
+
+        val listOut = executeShellCommand("dumpsys SurfaceFlinger --list") ?: return null
+        val names = listOut.lineSequence()
+            .map { extractCleanLayerName(it) }
+            .filter {
+                it.isNotEmpty() && it.contains(pkg) && !it.contains("perfmonitor") &&
+                    !it.contains("transition-leash") && !it.contains("animation-leash") &&
+                    !it.contains("ActivityRecordInputSink")
+            }
+            .toList()
+        val isSurface = { n: String -> n.contains("SurfaceView") || n.contains("BLAST") }
+        val ordered = (names.filter(isSurface).reversed() + names.filterNot(isSurface).reversed())
+            .distinct().take(5)
+
+        var bestOut: String? = null
+        var bestTs = -1L
+        var bestName: String? = null
+        for (name in ordered) {
+            for (variant in listOf(name, name.replace(Regex("#\\d+$"), "")).distinct()) {
+                val out = executeShellCommand("dumpsys SurfaceFlinger --latency " + shellQuote(variant)) ?: continue
+                val last = lastPresentTimestamp(out)
+                if (last > bestTs) {
+                    bestTs = last
+                    bestOut = out
+                    bestName = variant
+                }
+                if (last > 0L) break
+            }
+        }
+        latencyLayer = bestName
+        latencyPkg = pkg
+        latencyProbeMs = now
+        return bestOut
+    }
+
+    /** Human-readable report used by the "Chẩn đoán FPS" button (run while the game is in front). */
+    fun diagnoseFps(): String {
+        fun sh(cmd: String, maxLines: Int = 8, maxChars: Int = 200): String {
+            val out = executeShellCommand(cmd)?.trim().orEmpty()
+            if (out.isEmpty()) return "(rỗng)"
+            return out.lineSequence().take(maxLines).joinToString("\n") { it.take(maxChars) }
+        }
+        val sb = StringBuilder()
+        sb.appendLine("== máy ==")
+        sb.appendLine(sh("getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.version.sdk", 3))
+        sb.appendLine("== focus (window) ==")
+        sb.appendLine(sh("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'", 4))
+        sb.appendLine("== focus (activity) ==")
+        sb.appendLine(sh("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'", 4))
+        cachedForegroundPkg = null
+        lastPkgCheckMs = 0L
+        val pkg = resolveForegroundPackage()
+        sb.appendLine("== pkg phát hiện: ${pkg ?: "(không)"} ==")
+        if (pkg != null) {
+            val layers = executeShellCommand("dumpsys SurfaceFlinger --list").orEmpty().lineSequence()
+                .map { extractCleanLayerName(it) }
+                .filter { it.contains(pkg) }
+                .take(8)
+                .toList()
+            sb.appendLine("== layer của pkg (${layers.size}) ==")
+            layers.forEach { name ->
+                sb.appendLine(name.take(160))
+                sb.appendLine(sh("dumpsys SurfaceFlinger --latency " + shellQuote(name), 4, 90).prependIndent("   "))
+            }
+            sb.appendLine("== timestats ==")
+            sb.appendLine(sh("dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1; dumpsys SurfaceFlinger --timestats -dump | grep -A6 " + shellQuote(pkg), 14, 110))
+        }
+        sb.appendLine("== daemon (${if (isDaemonRunning) "chạy" else "không chạy"}; note=$daemonNote) ==")
+        sb.appendLine(sh("ls -l $DAEMON_BIN_PATH; cat $DAEMON_STATE_PATH; $DAEMON_BIN_PATH status", 12))
+        return sb.toString()
+    }
 
     private fun resolveTargetLayer(pkg: String): String? {
         val now = System.currentTimeMillis()

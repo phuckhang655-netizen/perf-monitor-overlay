@@ -51,6 +51,14 @@ android {
     buildFeatures {
         viewBinding true
     }
+
+    // Shizuku shell has to copy libperf_daemon.so out of nativeLibraryDir, so the library
+    // must be extracted at install time (AGP 8 stores it uncompressed inside the APK by default).
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {

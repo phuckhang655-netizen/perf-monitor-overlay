@@ -640,12 +640,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val btnDiag = Button(this).apply {
+            text = "Chẩn đoán FPS (bấm rồi mở game 6 giây)"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = boxBg("#172238", "#475569", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener {
+                isShowingSfDump = true
+                tvThermalDump?.text = "Hãy chuyển sang game NGAY. Sẽ chẩn đoán sau 6 giây, rồi quay lại app này để xem (nhấn giữ ô log để sao chép)."
+                Thread {
+                    Thread.sleep(6000L)
+                    val report = ShizukuShellBridge.diagnoseFps()
+                    runOnUiThread { tvThermalDump?.text = report }
+                }.start()
+            }
+        }
+
         btnRow.addView(btnRequestPerm)
         btnRow.addView(btnToggleLoop)
         section.addView(tvTitle)
         section.addView(tvStatus)
         section.addView(btnRow)
         section.addView(btnRunCmd)
+        section.addView(btnDiag)
         return section
     }
 
@@ -673,7 +697,7 @@ class MainActivity : AppCompatActivity() {
         val granted = ShizukuShellBridge.hasPermission()
         val fps = ShizukuShellBridge.latestGameFps
         val err = ShizukuShellBridge.lastShellError
-        val daemonTag = if (ShizukuShellBridge.isDaemonRunning) "Daemon" else "Fallback"
+        val daemonTag = if (ShizukuShellBridge.isDaemonRunning) "Daemon" else "SF trực tiếp"
 
         when {
             !ready -> {
